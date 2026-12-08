@@ -3,7 +3,9 @@
 - **Record id:** EXP-2026-12-08-asteroid-avoidance
 - **Analysis date:** 2026-12-08
 - **Type:** evaluation of existing models, no training
-- **Result status:** Reported (see Reproducibility)
+- **Result status:** Verified for the values reproduced by a saved script on
+  2026-12-09; Reported for the rest (see
+  [Reproduction](#reproduction-2026-12-09))
 
 ## Question
 
@@ -66,7 +68,10 @@ Git commit at training time: unknown. Training logs: not recorded.
   to `min(2, 0.2 * distance to goal + 0.3)`, divided by 5. Used only to show
   that scenarios are solvable.
 
-## Results (Reported)
+## Results
+
+Status: outcome rates, steps and fuel are **Verified**. Wilson intervals,
+McNemar tests and action clipping shares are **Reported**.
 
 Percent of 1000 episodes, 95% Wilson interval in brackets. Steps and fuel are
 means over successful episodes only.
@@ -116,8 +121,9 @@ Action statistics:
 
 - Raw policy mean for `vx` was outside [-1, 1] in 65-72% of steps in
   successful episodes and 86-91% in collision episodes.
-- Policy standard deviation `[vx, vy]`: V3.2-A [0.47, 0.29], V4.0 [0.54, 0.38],
-  V4.1 [0.65, 0.43].
+- Policy standard deviation `[vx, vy]` (Verified): V3.2-A [0.46, 0.29], V4.0
+  [0.54, 0.37], V4.1 [0.65, 0.43]. Two values were corrected on 2026-12-09,
+  see [Corrections](#corrections).
 
 ## Interpretation (Reported)
 
@@ -144,7 +150,9 @@ separate protocol for the experiment (E1 for H1) is approved.
 | H4: higher policy standard deviation reflects entropy pressure without new useful behavior | vary only `ent_coef` | standard deviation does not respond |
 
 No experiment testing these has been run. `SpaceEnvV42` exists (commit
-`7c84179`) but has not been trained or evaluated.
+`7c84179`) but has not been trained or evaluated. The H1 criterion above was
+superseded on 2026-12-09 by the approved
+[E1 protocol](e1-v40-vs-v42-protocol.md).
 
 ## Limitations
 
@@ -158,6 +166,8 @@ No experiment testing these has been run. `SpaceEnvV42` exists (commit
 
 ## Reproducibility
 
+As written on 2026-12-08 (superseded by the reproduction below):
+
 The evaluation, go-to-goal and planner code ran in memory and was not saved,
 so reproducibility is not currently ensured. Saving the evaluation script and
 its per-episode output in the repository would be needed to ensure it. The
@@ -170,3 +180,33 @@ Commits `b75d559` (field generation retry), `93d11a7` (observation bounds) and
 `7c84179` (V4.2) changed `src/` afterwards. Checks made with those fixes found
 unchanged behavior on scenarios without retry and unchanged reward, flags and
 physical state (Reported). The numbers above were not rerun.
+
+## Reproduction (2026-12-09)
+
+- Command: `.venv\Scripts\python.exe experiments/evaluate_e1.py reproduce`
+- Commit: `f64cd5e`, clean working tree.
+- Same three models (SHA-256 checked), seeds 50000-50999,
+  `deterministic=True`, same library versions.
+- Raw output, local only (git-ignored), in `results/e1/evaluation/reproduce/`:
+  - `episodes.csv`: `4a69566bbe582be5e53741b487ced5a8e82da9ccd867a33c89e5c8ef12fd456e`
+  - `per_model.csv`: `0d6f0b02c78cf07ac84b080e5440f6dc132fb9ab1f4dd59f6b87cf7423d54c1d`
+  - `config.json`: `eb8323af4d90cd8be2cc83275588f7f44cbadf75207d81072a3633a908f17399`
+
+| Values | Outcome | Status |
+|---|---|---|
+| success, collision, out of bounds, timeout, steps, fuel | match | Verified |
+| blocked and clear split (229 blocked) | match | Verified |
+| policy standard deviation | 4 of 6 match, 2 corrected | Verified |
+| Wilson intervals, McNemar p-values, `vx` clipping shares | match when recomputed from `episodes.csv` | Reported: that code was not saved |
+
+The interpretation depends on the McNemar tests and stays Reported.
+Reproduction does not add training seeds: each version is still one model.
+
+## Corrections
+
+| Date | Value | Previously | Now | Reason |
+|---|---|---|---|---|
+| 2026-12-09 | V3.2-A policy std, `vx` | 0.47 | 0.46 (0.4647) | rounding error in manual transcription |
+| 2026-12-09 | V4.0 policy std, `vy` | 0.38 | 0.37 (0.3746) | rounding error in manual transcription |
+
+The corrections do not change the conclusions.

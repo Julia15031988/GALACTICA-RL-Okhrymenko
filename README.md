@@ -68,8 +68,9 @@ Known limitations:
 **Asteroid avoidance.** In an evaluation of one V3.2-A, one V4.0 and one V4.1
 model, no statistically significant collision reduction attributable to
 asteroid radar information was established. Absence of statistical
-significance does not establish absence of an effect. The result is
-*Reported*: see the
+significance does not establish absence of an effect. Outcome rates were
+reproduced with a saved script (*Verified*); the significance analysis is
+*Reported*. See the
 [experiment record](docs/experiments/2026-12-08-asteroid-avoidance-v32-v40-v41.md).
 
 **V4.2.** Implemented and covered by tests: radar geometry, and equality with
@@ -167,5 +168,8 @@ Project rules for Claude Code are in [`CLAUDE.md`](CLAUDE.md).
 
 The [E1 protocol](docs/experiments/e1-v40-vs-v42-protocol.md) (seeds, budget,
 statistics, decision rules) was **approved on 2026-12-09**. Training is not yet
-approved. The E1 evaluation and training scripts do not exist yet, and no
-results exist.
+approved. The E1 evaluation script
+([`experiments/evaluate_e1.py`](experiments/evaluate_e1.py)) is implemented,
+tested and checked by reproducing the earlier evaluation. The training script
+does not exist yet, and there are no E1 results. Open items are listed in
+[E1 unfinished tasks](docs/experiments/e1-open-tasks.md).

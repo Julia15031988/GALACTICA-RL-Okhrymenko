@@ -17,4 +17,4 @@ are not.
   (relative to `models/e1/`) and `sha256`.
 - A repeated run uses the directory `seed<seed>-rerun<k>`.
 - Backup locations are not chosen (protocol section 10).
-- The `reproduce` mode has not been run.
+- The protocol header still lists the evaluation script as not implemented.
