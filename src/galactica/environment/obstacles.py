@@ -5,6 +5,10 @@ from galactica.environment.spaceship import SpaceshipState
 from galactica.environment.asteroid import AsteroidState
 
 
+class AsteroidPlacementError(ValueError):
+    """Raised when random placement cannot fit all asteroids."""
+
+
 def generate_asteroid(
     rng: np.random.Generator,
     width: float,
@@ -120,7 +124,7 @@ def generate_asteroid_field(
                 break
 
         else:
-            raise ValueError(
+            raise AsteroidPlacementError(
                 "Could not place all asteroids safely."
             )
 

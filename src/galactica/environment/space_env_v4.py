@@ -1,7 +1,10 @@
 import numpy as np
 
 from galactica.environment.space_env_v32 import SpaceEnvV32
-from galactica.environment.obstacles import generate_asteroid_field
+from galactica.environment.obstacles import (
+    AsteroidPlacementError,
+    generate_asteroid_field,
+)
 from galactica.environment.path_validator import is_field_navigable
 
 
@@ -118,7 +121,7 @@ class SpaceEnvV4(SpaceEnvV32):
                     goal_radius=base.goal_radius,
                 )
 
-            except RuntimeError:
+            except AsteroidPlacementError:
                 # Retry if asteroid placement fails.
                 continue
 
