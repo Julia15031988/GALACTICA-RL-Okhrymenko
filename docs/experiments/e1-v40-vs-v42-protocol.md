@@ -1,9 +1,9 @@
 # E1 protocol: ship-frame versus world-frame radar (V4.0 vs V4.2)
 
-- **Status:** Planned, pending final approval before training.
+- **Status:** Planned. Protocol approved by the project owner on 2026-12-09.
 - **Drafted:** 2026-12-09
-- **Approved so far:** general structure, 10 training seeds per group and the
-  decision thresholds. No training is approved. No results exist.
+- **Not approved by this:** training. The pilot and the main runs each need a
+  separate permission. No results exist.
 - **Code base at drafting:** commit `8114227`. A final commit is frozen before
   training.
 - **Not yet implemented:** evaluation script and training script.
@@ -128,9 +128,27 @@ curves.
   two-sided sign-flip permutation test of the mean difference (1024
   assignments), alpha 0.05.
 - Report the mean difference, its 95% t interval (df = 9) and all 10 pairs.
-- Also report the 95% interval obtained by inverting the sign-flip test.
+- Also report the 95% interval obtained by inverting the sign-flip test
+  (defined below).
 - Ablation effect of V4.2: the same test on its 10 values against zero.
 - Secondary metrics: intervals only, no significance claims.
+
+### Sign-flip interval
+
+The interval contains every shift `m` for which the two-sided sign-flip test
+of the values `d_i - m` gives p > 0.05, where `d_i` are the 10 paired
+differences.
+
+It is computed exactly, without a grid search or random sampling:
+
+1. take the mean of every non-empty subset of the 10 differences (1023 values);
+2. sort them;
+3. the lower limit is the 25th smallest value and the upper limit is the 25th
+   largest value.
+
+The limits are included. 25 is the smallest count `k` with
+`(1 + k) / 1024 > 0.025`. The coverage under the symmetry assumption is at
+least 1 - 50/1024 = 95.1% for continuous data.
 
 ### Assumptions
 
@@ -224,4 +242,7 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
 
 ## 12. Amendments
 
-None.
+- **2026-12-09, before any training.** Approved by the project owner:
+  the budget doubling rule (section 4) and the requirement that both intervals
+  exclude the target effect for rejection (section 8). Added the definition of
+  the sign-flip interval (section 7). No pilot evidence involved.

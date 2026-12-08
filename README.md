@@ -148,6 +148,8 @@ Project rules for Claude Code are in [`CLAUDE.md`](CLAUDE.md).
 
 ## Documentation
 
+- [E1 protocol: V4.0 vs V4.2](docs/experiments/e1-v40-vs-v42-protocol.md)
+  (Planned)
 - [Asteroid avoidance, V3.2-A / V4.0 / V4.1](docs/experiments/2026-12-08-asteroid-avoidance-v32-v40-v41.md)
 - [Random agent baseline](docs/random_agent_baseline.md)
 - [Environment specification](docs/environment_specification.md) (V1 only,
@@ -163,6 +165,7 @@ Project rules for Claude Code are in [`CLAUDE.md`](CLAUDE.md).
 - Same evaluation seeds; primary metric: collisions when the direct path to
   the goal is blocked; radar ablation for both.
 
-The protocol (training seeds, evaluation seeds, budget, rejection criteria) is
-**not approved yet**. Training scripts for E1 do not exist, and no results
-exist.
+The [E1 protocol](docs/experiments/e1-v40-vs-v42-protocol.md) (seeds, budget,
+statistics, decision rules) was **approved on 2026-12-09**. Training is not yet
+approved. The E1 evaluation and training scripts do not exist yet, and no
+results exist.
