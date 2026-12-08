@@ -453,6 +453,15 @@ class SpaceEnvV2(gym.Env):
             ]
         ).astype(np.float32)
 
+        # A ship leaving the field ends the episode outside it. Limit the
+        # position-derived values; the physical state stays unchanged.
+        for part in (slice(0, 2), slice(-2, None)):
+            observation[part] = np.clip(
+                observation[part],
+                self.observation_space.low[part],
+                self.observation_space.high[part],
+            )
+
         return observation
 
     def _validate_start_position(self):
