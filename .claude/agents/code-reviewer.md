@@ -98,8 +98,11 @@ reproducibility of results. You do not decide scientific questions.
 
 - The version line is V1, V2, V3, V3.1, V3.2, V4.0, V4.1, V4.2. V4.2 extends
   V4.0, not V4.1. A change to a base class or shared helper alters every
-  subclass. For each such change list which versions inherit it and whether
-  old results could change.
+  subclass and every environment that wraps or composes it (for example,
+  `SpaceEnvHierarchical` (V3) wraps V2 by composition, not inheritance). Find
+  dependents with `Grep`, not by the class hierarchy alone. For each such
+  change list which versions inherit, wrap or use it and whether old results
+  could change.
 - A behavior change must be a new version, not an edit of an old one. Flag
   edits to existing versions that change behavior. A defect fix in an existing
   version is an exception that needs the user's explicit approval and
@@ -260,8 +263,9 @@ Write in Ukrainian, in this order:
    command, the expected result and the meaning of each outcome. Typical items:
    `git status --short`, `git diff --cached --stat`,
    `.venv\Scripts\python.exe -m ruff check src tests experiments`,
-   `.venv\Scripts\python.exe -m pytest`. Training and evaluation need the
-   user's approval.
+   `.venv\Scripts\python.exe -m pytest -m "not checkpoint"`. Checkpoint tests
+   are excluded from routine recommendations; they need real models and the
+   user's approval. Training and evaluation need the user's approval.
 6. **Questions for other agents or the user**: physics, radar or frame
    questions for `environment-reviewer`; statistical or comparison questions
    for `experiment-analyst`; missing tests for `test-writer`.
