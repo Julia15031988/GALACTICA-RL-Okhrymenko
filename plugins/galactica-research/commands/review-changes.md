@@ -62,11 +62,14 @@ Use exactly these two agents and no others. Change names only here.
 
 | Role | Agent identifier |
 |---|---|
-| General code and reproducibility review | `code-reviewer` |
-| Simulation semantics review | `environment-reviewer` |
+| General code and reproducibility review | `galactica-research:code-reviewer` |
+| Simulation semantics review | `galactica-research:environment-reviewer` |
 
-Plugin namespacing (`galactica-research:<name>`) is not verified. Do not
-assume it.
+This command ships in the `galactica-research` plugin, so its agents are
+addressed by the full identifiers above. Below, the short names
+`code-reviewer` and `environment-reviewer` mean those identifiers. Namespacing
+has not yet been confirmed in a live session: if an identifier is rejected,
+stop and report it. Do not fall back to another name.
 
 ## Hard limits
 

@@ -1,0 +1,17 @@
+{
+  "name": "galactica-local",
+  "owner": {
+    "name": "Okhrymenko"
+  },
+  "metadata": {
+    "description": "Repository-local marketplace for the GALACTICA-RL research plugin."
+  },
+  "plugins": [
+    {
+      "name": "galactica-research",
+      "source": "./plugins/galactica-research",
+      "description": "GALACTICA-RL research workflow: read-only reviewers, a guarded test-writer, documentation skills and orchestration commands.",
+      "version": "0.1.0"
+    }
+  ]
+}

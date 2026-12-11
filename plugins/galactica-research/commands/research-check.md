@@ -64,13 +64,17 @@ Use exactly these three agents and no others. Change names only here.
 
 | Role | Agent identifier |
 |---|---|
-| Validity of comparisons and conclusions | `experiment-analyst` |
-| Reproducibility of the code behind the evidence | `code-reviewer` |
-| Simulation semantics and version comparability | `environment-reviewer` |
+| Validity of comparisons and conclusions | `galactica-research:experiment-analyst` |
+| Reproducibility of the code behind the evidence | `galactica-research:code-reviewer` |
+| Simulation semantics and version comparability | `galactica-research:environment-reviewer` |
 
-Plugin namespacing (`galactica-research:<name>`) is not verified. Do not assume
-it. The skills `rl-experiment-analyzer` and `rl-environment-reviewer` are
-preloaded by their agents. Do not invoke any skill yourself.
+This command ships in the `galactica-research` plugin, so its agents are
+addressed by the full identifiers above. Below, the short names
+`experiment-analyst`, `code-reviewer` and `environment-reviewer` mean those
+identifiers. Namespacing has not yet been confirmed in a live session: if an
+identifier is rejected, stop and report it. Do not fall back to another name.
+The skills `rl-experiment-analyzer` and `rl-environment-reviewer` are preloaded
+by their agents. Do not invoke any skill yourself.
 
 ## Hard limits
 
