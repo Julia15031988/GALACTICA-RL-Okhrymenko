@@ -7,6 +7,7 @@ docs/experiments/e1-v40-vs-v42-protocol.md. Final evaluation seeds
 
 import hashlib
 import json
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -651,3 +652,235 @@ def test_train_seeds_the_scenario_sequence(tmp_path, monkeypatch, group, env_cla
     train_e1.train(model_directory, log_directory, env_class, 999, BUDGET)
 
     assert calls == [501_760]
+
+
+# P1-P7: provenance is checked again after training.
+
+
+def make_state(*answers):
+    """Return a fake Git state that gives one answer per call, in order."""
+    remaining = iter(answers)
+    calls = []
+
+    def state(root):
+        calls.append(root)
+        answer = next(remaining)
+
+        if isinstance(answer, BaseException):
+            raise answer
+
+        return answer
+
+    return state, calls
+
+
+def run_directories(root, name="seed999"):
+    model_directory = root / "models" / "e1" / "v40" / name
+    log_directory = root / "results" / "e1" / "training" / "v40" / name
+
+    return model_directory, log_directory
+
+
+def refuse_after_commit_change(root):
+    state, _ = make_state(("abc123", ""), ("def456", ""))
+
+    with pytest.raises(train_e1.ProvenanceError, match="commit changed"):
+        train_e1.run(root, "pilot", "v40", 999, state=state)
+
+
+def test_unchanged_provenance_registers_the_model(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    state, calls = make_state(("abc123", ""), ("abc123", ""))
+
+    train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    _, logs = run_directories(tmp_path)
+    record = read_json(logs / "run.json")
+    manifest = read_json(tmp_path / "models" / "e1" / "manifest-pilot.json")
+
+    assert len(calls) == 2
+    assert list(manifest) == ["v40/seed999"]
+    assert record["commit_at_end"] == "abc123"
+    assert record["changes_at_end"] == ""
+    assert record["clean_tree_at_end"] is True
+    assert not (logs / "failure.json").exists()
+
+
+def test_commit_change_during_training_is_refused(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    state, calls = make_state(("abc123", ""), ("def456", ""))
+
+    with pytest.raises(train_e1.ProvenanceError, match="commit changed"):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    _, logs = run_directories(tmp_path)
+    failure = read_json(logs / "failure.json")
+
+    assert len(calls) == 2
+    assert failure["stage"] == "provenance"
+    assert failure["commit_at_start"] == "abc123"
+    assert failure["commit_at_end"] == "def456"
+    assert failure["clean_tree_at_start"] is True
+    assert failure["clean_tree_at_end"] is True
+    assert "ProvenanceError" in failure["traceback"]
+    assert read_json(logs / "run.json")["commit_at_end"] == "def456"
+    assert not (tmp_path / "models" / "e1" / "manifest-pilot.json").exists()
+
+
+def test_dirty_tree_after_training_is_refused(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    state, calls = make_state(("abc123", ""), ("abc123", " M src/x.py"))
+
+    with pytest.raises(train_e1.ProvenanceError, match="not clean"):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    _, logs = run_directories(tmp_path)
+    failure = read_json(logs / "failure.json")
+    record = read_json(logs / "run.json")
+
+    assert len(calls) == 2
+    assert failure["stage"] == "provenance"
+
+    for data in (failure, record):
+        assert data["clean_tree_at_end"] is False
+        assert data["changes_at_end"] == " M src/x.py"
+
+    assert not (tmp_path / "models" / "e1" / "manifest-pilot.json").exists()
+
+
+def test_refused_run_keeps_all_artifacts(tmp_path, monkeypatch):
+    models, logs = run_directories(tmp_path)
+    before_check = {}
+
+    def produce_artifacts(model, _total_timesteps, callback):
+        checkpoints = Path(callback.save_path)
+        checkpoints.mkdir(parents=True, exist_ok=True)
+        (checkpoints / "checkpoint_50000_steps.zip").write_bytes(b"checkpoint")
+        model.env.reset()
+
+        for _ in range(10_000):
+            _, _, dones, _ = model.env.step(np.array([[1.0, 0.0]]))
+
+            if dones[0]:
+                break
+
+        model.logger.record("test/marker", 1)
+
+    def state(_root):
+        # The second call happens after training and before the refusal.
+        if not (models / "model.zip").exists():
+            return "abc123", ""
+
+        before_check.update(file_bytes(tmp_path))
+
+        return "def456", ""
+
+    install_learn(monkeypatch, produce_artifacts)
+
+    with pytest.raises(train_e1.ProvenanceError):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    after = file_bytes(tmp_path)
+    model_name = "models/e1/v40/seed999"
+    log_name = "results/e1/training/v40/seed999"
+
+    assert set(before_check) == {
+        f"{model_name}/model.zip",
+        f"{model_name}/checkpoints/checkpoint_50000_steps.zip",
+        f"{log_name}/config.json",
+        f"{log_name}/monitor.csv",
+        f"{log_name}/progress.csv",
+    }
+    assert set(after) - set(before_check) == {
+        f"{log_name}/run.json",
+        f"{log_name}/failure.json",
+    }
+    assert {name: after[name] for name in before_check} == before_check
+    assert after[f"{model_name}/checkpoints/checkpoint_50000_steps.zip"] == (
+        b"checkpoint"
+    )
+    assert len((logs / "monitor.csv").read_text("utf-8").splitlines()) == 3
+    assert "test/marker" in (logs / "progress.csv").read_text("utf-8")
+
+    digest = hashlib.sha256((models / "model.zip").read_bytes()).hexdigest()
+    assert read_json(logs / "run.json")["sha256"] == digest
+
+
+def test_refused_run_leaves_manifest_and_blocks_evaluation(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    manifest = tmp_path / "models" / "e1" / "manifest-pilot.json"
+    manifest.parent.mkdir(parents=True)
+    train_e1.register(manifest, "v42/seed999", entry(group="v42"))
+    before = manifest.read_bytes()
+
+    refuse_after_commit_change(tmp_path)
+
+    assert manifest.read_bytes() == before
+
+    with pytest.raises(ValueError, match="missing from manifest: v40/seed999"):
+        e1.collect_models(tmp_path, "pilot", 501_760)
+
+
+def test_same_attempt_cannot_be_repeated_after_refusal(tmp_path, monkeypatch):
+    calls = install_train(monkeypatch)
+    refuse_after_commit_change(tmp_path)
+    before = file_bytes(tmp_path)
+
+    with pytest.raises(FileExistsError, match="Run directory already exists"):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    assert len(calls) == 1
+    assert file_bytes(tmp_path) == before
+
+
+def test_rerun_after_refusal_trains_again(tmp_path, monkeypatch):
+    calls = install_train(monkeypatch)
+    refuse_after_commit_change(tmp_path)
+    first = file_bytes(tmp_path)
+
+    path = train_e1.run(tmp_path, "pilot", "v40", 999, rerun=1, state=clean)
+
+    models, _ = run_directories(tmp_path, "seed999-rerun1")
+    manifest = read_json(tmp_path / "models" / "e1" / "manifest-pilot.json")
+    after = file_bytes(tmp_path)
+
+    assert len(calls) == 2
+    assert path == models / "model.zip"
+    assert path.read_bytes() == b"model-2"
+    assert manifest["v40/seed999"]["path"] == "v40/seed999-rerun1/model.zip"
+    assert {name: after[name] for name in first} == first
+
+
+def test_rerun_with_failed_provenance_is_not_registered(tmp_path, monkeypatch):
+    calls = install_train(monkeypatch)
+    refuse_after_commit_change(tmp_path)
+    state, _ = make_state(("abc123", ""), ("abc123", " M src/x.py"))
+
+    with pytest.raises(train_e1.ProvenanceError, match="not clean"):
+        train_e1.run(tmp_path, "pilot", "v40", 999, rerun=1, state=state)
+
+    _, logs = run_directories(tmp_path, "seed999-rerun1")
+
+    assert len(calls) == 2
+    assert read_json(logs / "failure.json")["stage"] == "provenance"
+    assert not (tmp_path / "models" / "e1" / "manifest-pilot.json").exists()
+
+
+def test_git_error_after_training_is_recorded(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    error = subprocess.CalledProcessError(128, ["git", "rev-parse", "HEAD"])
+    state, calls = make_state(("abc123", ""), error)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    models, logs = run_directories(tmp_path)
+    failure = read_json(logs / "failure.json")
+
+    assert len(calls) == 2
+    assert failure["stage"] == "provenance"
+    assert failure["commit_at_start"] == "abc123"
+    assert "commit_at_end" not in failure
+    assert not (logs / "run.json").exists()
+    assert not (tmp_path / "models" / "e1" / "manifest-pilot.json").exists()
+    assert (models / "model.zip").read_bytes() == b"model-1"

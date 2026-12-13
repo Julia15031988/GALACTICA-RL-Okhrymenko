@@ -5,9 +5,17 @@ Every model is trained from scratch. Nothing existing is overwritten.
 
 Outputs of a run `<group>/seed<seed>[-rerun<k>]`:
 - models/e1/<run>/: model.zip and checkpoints/;
-- results/e1/training/<run>/: config.json, monitor.csv, progress.csv and
-  run.json (or failure.json);
-- models/e1/manifest-<mode>.json: one entry per finished run.
+- results/e1/training/<run>/: config.json, monitor.csv, progress.csv, run.json
+  once a model is saved, and failure.json if the run failed. A refused model has
+  both files, so run.json alone does not mean that a model is valid;
+- models/e1/manifest-<mode>.json: one entry per registered run.
+
+Provenance: the Git tree must be clean before training, and after it the commit
+must be unchanged and the tree still clean. Otherwise the model is kept but not
+registered. Limitation: only these two moments are compared, so a temporary
+change that was reverted during training is not detected. Neither are changes to
+git-ignored files, such as installed packages, or a change made between the
+second check and the registration.
 """
 
 import argparse
@@ -47,6 +55,10 @@ DEVICE = "cpu"
 CHECKPOINT_EVERY = 50_000
 OUTCOME_KEYS = ("collision", "out_of_bounds", "goal_reached")
 LOCK_TIMEOUT = 60.0
+
+
+class ProvenanceError(RuntimeError):
+    """The code of the repository changed while a model was being trained."""
 
 
 def now():
@@ -125,6 +137,19 @@ def register(manifest_path, key, entry):
         temporary = manifest_path.with_name(f"{manifest_path.name}.{os.getpid()}.tmp")
         write_new_json(temporary, manifest)
         os.replace(temporary, manifest_path)
+
+
+def check_provenance(start_commit, end_commit, end_changes):
+    """Refuse a model whose code cannot be attributed to the starting commit."""
+    if end_commit != start_commit:
+        raise ProvenanceError(
+            f"The commit changed during training: {start_commit} -> {end_commit}."
+        )
+
+    if end_changes:
+        raise ProvenanceError(
+            "The working tree is not clean after training:\n" + end_changes
+        )
 
 
 def check_rerun(directories, rerun):
@@ -274,6 +299,7 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
     }
 
     stage = "training"
+    end_state = {}
 
     try:
         write_new_json(log_directory / "config.json", config)
@@ -284,16 +310,19 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
             "num_timesteps": budget,
             "commit": commit,
         }
+        stage = "provenance"
         final_commit, final_changes = state(root)
+        end_state = {
+            "commit_at_end": final_commit,
+            "clean_tree_at_end": not final_changes,
+            "changes_at_end": final_changes,
+        }
+        # Written before the check, so a refused model keeps its SHA-256.
         write_new_json(
             log_directory / "run.json",
-            {
-                **entry,
-                "finished_at": now(),
-                "commit_at_end": final_commit,
-                "clean_tree_at_end": not final_changes,
-            },
+            {**entry, "finished_at": now(), **end_state},
         )
+        check_provenance(commit, final_commit, final_changes)
         stage = "registration"
         register(manifest_path, key, entry)
     except BaseException:
@@ -303,6 +332,9 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
             {
                 "failed_at": now(),
                 "stage": stage,
+                "commit_at_start": commit,
+                "clean_tree_at_start": True,
+                **end_state,
                 "traceback": traceback.format_exc(),
             },
         )
