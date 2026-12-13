@@ -18,10 +18,22 @@ are not.
 - The protocol header still lists the evaluation and training scripts as not
   implemented.
 
+## Registration recovery
+
+Implemented in `experiments/train_e1.py`. `--recover` registers a finished model
+whose registration failed (`failure.json` has stage `registration`). It does not
+repeat the training.
+
+- Tests R1-R11 pass; `tests/test_e1_training.py` has 83 passing tests
+  (2026-12-13, checkpoint tests excluded). They replace `PPO.learn` with a mock.
+- Not yet verified on a real training run.
+- It needs the training commit and a clean working tree.
+- The E1 protocol does not describe recovery yet. Changing the protocol is a
+  separate step that needs approval.
+
 ## Training script: known gaps
 
 | Gap | Current behavior | Needed before |
 |---|---|---|
-| Registering a finished model after a manifest error | no recovery command; `failure.json` has stage `registration`, the run must be repeated | pilot |
 | Parallel rerun | `--rerun` does not detect that the earlier attempt is still running; check by hand | main runs |
 | Approved `final` budget | `--budget` is not checked against the pilot outcome; the first registered run fixes it | first main run |
