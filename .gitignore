@@ -71,6 +71,8 @@ coverage.xml
 # =========================
 checkpoints/
 *.zip
+# Models and manifests; the already tracked models/.gitkeep stays tracked.
+/models/
 
 # =========================
 # Training logs

@@ -1,0 +1,347 @@
+"""
+Training of one E1 run. See docs/experiments/e1-v40-vs-v42-protocol.md.
+
+Every model is trained from scratch. Nothing existing is overwritten.
+
+Outputs of a run `<group>/seed<seed>[-rerun<k>]`:
+- models/e1/<run>/: model.zip and checkpoints/;
+- results/e1/training/<run>/: config.json, monitor.csv, progress.csv and
+  run.json (or failure.json);
+- models/e1/manifest-<mode>.json: one entry per finished run.
+"""
+
+import argparse
+import json
+import os
+import platform
+import time
+import traceback
+import zipfile
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+
+import torch
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import CheckpointCallback
+from stable_baselines3.common.logger import configure
+from stable_baselines3.common.monitor import Monitor
+
+from galactica.evaluation import e1_evaluation as e1
+
+# Modes, seeds, groups and budgets are shared with the evaluation.
+TRAINING_MODES = ("pilot", "pilot-repeat", "final")
+
+HYPERPARAMETERS = {
+    "learning_rate": 3e-4,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "n_epochs": 10,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.01,
+}
+DEVICE = "cpu"
+CHECKPOINT_EVERY = 50_000
+OUTCOME_KEYS = ("collision", "out_of_bounds", "goal_reached")
+LOCK_TIMEOUT = 60.0
+
+
+def now():
+    return datetime.now(UTC).isoformat()
+
+
+def write_new_json(path, data):
+    """Write a JSON file that must not exist yet."""
+    with path.open("x", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
+
+
+def run_name(group, seed, rerun=0):
+    suffix = f"-rerun{rerun}" if rerun else ""
+
+    return f"{group}/seed{seed}{suffix}"
+
+
+def read_manifest(path):
+    if not path.exists():
+        return {}
+
+    return json.loads(path.read_text("utf-8"))
+
+
+def check_manifest(manifest, key, commit, budget):
+    """All runs of one mode share the frozen commit and the budget."""
+    if key in manifest:
+        raise FileExistsError(f"A finished run is already registered: {key}")
+
+    for name, entry in manifest.items():
+        if entry.get("commit") != commit:
+            raise RuntimeError(
+                f"{name} was trained at commit {entry.get('commit')}, "
+                f"the current commit is {commit}."
+            )
+
+        if entry.get("num_timesteps") != budget:
+            raise RuntimeError(
+                f"{name} has budget {entry.get('num_timesteps')}, not {budget}."
+            )
+
+
+@contextmanager
+def locked(path, timeout=LOCK_TIMEOUT):
+    """Exclusive lock file, so that parallel runs cannot lose manifest entries."""
+    lock = path.with_name(path.name + ".lock")
+    deadline = time.monotonic() + timeout
+
+    while True:
+        try:
+            handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"Manifest lock is held: {lock}. Remove it only if no "
+                    "training run is active."
+                ) from None
+
+            time.sleep(0.1)
+
+    try:
+        yield
+    finally:
+        os.close(handle)
+        lock.unlink(missing_ok=True)
+
+
+def register(manifest_path, key, entry):
+    """Add one entry atomically and keep all existing entries."""
+    with locked(manifest_path):
+        manifest = read_manifest(manifest_path)
+        check_manifest(manifest, key, entry["commit"], entry["num_timesteps"])
+        manifest[key] = entry
+        temporary = manifest_path.with_name(f"{manifest_path.name}.{os.getpid()}.tmp")
+        write_new_json(temporary, manifest)
+        os.replace(temporary, manifest_path)
+
+
+def check_rerun(directories, rerun):
+    """A repeated run needs the earlier attempt, which is kept."""
+    if rerun < 0:
+        raise ValueError("The rerun number cannot be negative.")
+
+    if rerun and not any(directory.exists() for directory in directories(rerun - 1)):
+        raise FileNotFoundError(f"No earlier attempt exists for rerun {rerun}.")
+
+
+def saved_timesteps(path):
+    with zipfile.ZipFile(path) as archive:
+        return json.loads(archive.read("data"))["num_timesteps"]
+
+
+def train(model_directory, log_directory, env_class, seed, budget):
+    """Train one model from scratch, save it and check its step counter."""
+    env = Monitor(
+        env_class(asteroid_count=e1.ASTEROID_COUNT),
+        filename=str(log_directory / "monitor.csv"),
+        info_keywords=OUTCOME_KEYS,
+    )
+
+    try:
+        model = PPO(
+            "MlpPolicy",
+            env,
+            seed=seed,
+            device=DEVICE,
+            verbose=1,
+            **HYPERPARAMETERS,
+        )
+        model.set_logger(configure(str(log_directory), ["stdout", "csv"]))
+
+        try:
+            model.learn(
+                total_timesteps=budget,
+                callback=CheckpointCallback(
+                    save_freq=CHECKPOINT_EVERY,
+                    save_path=str(model_directory / "checkpoints"),
+                    name_prefix="checkpoint",
+                ),
+            )
+            # The metrics of the last update are not dumped by learn().
+            model.logger.dump(step=model.num_timesteps)
+        finally:
+            model.logger.close()
+
+        if model.num_timesteps != budget:
+            raise RuntimeError(
+                f"Trained {model.num_timesteps} steps instead of {budget}."
+            )
+
+        path = model_directory / "model.zip"
+        model.save(path)
+    finally:
+        env.close()
+
+    if saved_timesteps(path) != budget:
+        raise RuntimeError(f"The saved step counter differs from {budget}: {path}")
+
+    return path
+
+
+def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
+    """
+    Train one run of a mode and register its model.
+
+    `state` exists for tests only.
+    """
+    root = Path(root)
+
+    if mode not in TRAINING_MODES:
+        raise ValueError(f"Unknown training mode: {mode}")
+
+    if group not in e1.GROUPS:
+        raise ValueError(f"Unknown group: {group}")
+
+    seeds = e1.MODES[mode][0]
+
+    if seed not in seeds:
+        raise ValueError(f"Seed {seed} is not approved for mode '{mode}': {seeds}")
+
+    budget = e1.required_budget(mode, budget)
+    commit, changes = state(root)
+
+    if changes:
+        raise RuntimeError("Working tree is not clean:\n" + changes)
+
+    models = root / "models" / "e1"
+    logs = root / "results" / "e1" / "training"
+    manifest_path = models / f"manifest-{mode}.json"
+    key = f"{group}/seed{seed}"
+
+    def directories(attempt):
+        name = run_name(group, seed, attempt)
+
+        return models / name, logs / name
+
+    # Locking here reports a stale lock before hours of training, not after.
+    models.mkdir(parents=True, exist_ok=True)
+
+    with locked(manifest_path):
+        check_manifest(read_manifest(manifest_path), key, commit, budget)
+
+    check_rerun(directories, rerun)
+    model_directory, log_directory = directories(rerun)
+
+    for directory in (model_directory, log_directory):
+        if directory.exists():
+            raise FileExistsError(f"Run directory already exists: {directory}")
+
+    relative = f"{run_name(group, seed, rerun)}/model.zip"
+    # Refuses links that would lead the model outside its directory.
+    e1.manifest_model_path(models, group, seed, relative)
+
+    model_directory.mkdir(parents=True)
+    log_directory.mkdir(parents=True)
+
+    env_class = e1.GROUPS[group]
+    config = {
+        "mode": mode,
+        "group": group,
+        "seed": seed,
+        "rerun": rerun,
+        "previous_attempt": run_name(group, seed, rerun - 1) if rerun else None,
+        "training_budget": budget,
+        "environment": env_class.__name__,
+        "environment_arguments": {"asteroid_count": e1.ASTEROID_COUNT},
+        "policy": "MlpPolicy",
+        "hyperparameters": HYPERPARAMETERS,
+        "n_envs": 1,
+        "device": DEVICE,
+        "source_model": None,
+        "checkpoint_every": CHECKPOINT_EVERY,
+        "commit": commit,
+        "clean_tree": True,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "torch_threads": torch.get_num_threads(),
+        "libraries": {
+            name: version(name)
+            for name in ("stable-baselines3", "torch", "numpy", "gymnasium")
+        },
+        "started_at": now(),
+    }
+
+    stage = "training"
+
+    try:
+        write_new_json(log_directory / "config.json", config)
+        path = train(model_directory, log_directory, env_class, seed, budget)
+        entry = {
+            "path": relative,
+            "sha256": e1.sha256(path),
+            "num_timesteps": budget,
+            "commit": commit,
+        }
+        final_commit, final_changes = state(root)
+        write_new_json(
+            log_directory / "run.json",
+            {
+                **entry,
+                "finished_at": now(),
+                "commit_at_end": final_commit,
+                "clean_tree_at_end": not final_changes,
+            },
+        )
+        stage = "registration"
+        register(manifest_path, key, entry)
+    except BaseException:
+        # Interrupted and failed runs are kept and recorded.
+        write_new_json(
+            log_directory / "failure.json",
+            {
+                "failed_at": now(),
+                "stage": stage,
+                "traceback": traceback.format_exc(),
+            },
+        )
+        raise
+
+    return path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Train one E1 model from scratch. Starts real training."
+    )
+    parser.add_argument("mode", choices=TRAINING_MODES)
+    parser.add_argument("--group", choices=e1.GROUPS, required=True)
+    parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument(
+        "--budget",
+        type=int,
+        help="training steps; required for the final mode only",
+    )
+    parser.add_argument(
+        "--rerun",
+        type=int,
+        default=0,
+        help="number of a repeated run after a failure",
+    )
+    arguments = parser.parse_args(argv)
+    root = Path(__file__).resolve().parents[1]
+
+    path = run(
+        root,
+        arguments.mode,
+        arguments.group,
+        arguments.seed,
+        budget=arguments.budget,
+        rerun=arguments.rerun,
+    )
+    print("Model saved to:", path)
+
+
+if __name__ == "__main__":
+    main()

@@ -12,9 +12,16 @@ are not.
 
 ## Also open
 
-- The training script does not exist. It must write
-  `models/e1/manifest-<mode>.json`, mapping `<group>/seed<seed>` to `path`
-  (relative to `models/e1/`) and `sha256`.
+- The training script is `experiments/train_e1.py`. No training has been run.
 - A repeated run uses the directory `seed<seed>-rerun<k>`.
 - Backup locations are not chosen (protocol section 10).
-- The protocol header still lists the evaluation script as not implemented.
+- The protocol header still lists the evaluation and training scripts as not
+  implemented.
+
+## Training script: known gaps
+
+| Gap | Current behavior | Needed before |
+|---|---|---|
+| Registering a finished model after a manifest error | no recovery command; `failure.json` has stage `registration`, the run must be repeated | pilot |
+| Parallel rerun | `--rerun` does not detect that the earlier attempt is still running; check by hand | main runs |
+| Approved `final` budget | `--budget` is not checked against the pilot outcome; the first registered run fixes it | first main run |
