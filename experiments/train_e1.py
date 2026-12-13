@@ -22,17 +22,27 @@ while being added to the manifest. It never trains, keeps every original file
 and adds recovery.json. It detects mistakes and corruption, not a deliberate
 forgery of all records of a run together. It needs the training commit, so a
 run made without this function, or followed by a code fix, has to be repeated.
-Do not recover a run while a rerun of the same seed is being started.
+
+Run lock: run() and recover() hold a Windows named mutex for the group and seed,
+whatever the rerun number, so two of them cannot work on one seed at a time.
+Windows removes it when its processes end, so there is no stale lock to delete.
+It works on one computer only. Other platforms are refused.
 """
 
 import argparse
+import ctypes
+import hashlib
 import json
 import os
 import platform
+import sys
+import threading
 import time
 import traceback
+import warnings
 import zipfile
 from contextlib import contextmanager
+from ctypes import wintypes
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -62,10 +72,104 @@ DEVICE = "cpu"
 CHECKPOINT_EVERY = 50_000
 OUTCOME_KEYS = ("collision", "out_of_bounds", "goal_reached")
 LOCK_TIMEOUT = 60.0
+# Results of WaitForSingleObject.
+WAIT_OBJECT_0 = 0x0
+WAIT_ABANDONED = 0x80
+WAIT_TIMEOUT = 0x102
+# Windows lets a thread acquire its own mutex again, so it is tracked here.
+_thread_locks = threading.local()
 
 
 class ProvenanceError(RuntimeError):
     """The code of the repository changed while a model was being trained."""
+
+
+class RunLockError(RuntimeError):
+    """The run lock of a group and seed could not be acquired."""
+
+
+def load_kernel32():
+    """Return kernel32 with the signatures of the mutex functions."""
+    if sys.platform != "win32":
+        raise RunLockError("The run lock needs Windows. Nothing was started.")
+
+    library = ctypes.WinDLL("kernel32", use_last_error=True)
+    library.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    library.CreateMutexW.restype = wintypes.HANDLE
+    library.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    library.WaitForSingleObject.restype = wintypes.DWORD
+
+    for function in (library.ReleaseMutex, library.CloseHandle):
+        function.argtypes = (wintypes.HANDLE,)
+        function.restype = wintypes.BOOL
+
+    return library
+
+
+def run_lock_name(root, group, seed):
+    """Name the lock after the model directory, so that aliases of it agree."""
+    directory = os.path.normcase((Path(root) / "models" / "e1").resolve())
+    digest = hashlib.sha256(directory.encode("utf-8")).hexdigest()
+
+    return f"Global\\galactica-e1-{digest}-{group}-seed{seed}"
+
+
+@contextmanager
+def run_lock(root, group, seed):
+    """Hold the lock of one group and seed. Never waits for it."""
+    kernel32 = load_kernel32()
+    name = run_lock_name(root, group, seed)
+    held = _thread_locks.__dict__.setdefault("names", set())
+    busy = f"Another training or recovery holds {group}/seed{seed}."
+
+    if name in held:
+        raise RunLockError(busy)
+
+    handle = kernel32.CreateMutexW(None, False, name)
+
+    if not handle:
+        raise RunLockError(
+            f"Cannot create the run lock, Windows error {ctypes.get_last_error()}."
+        )
+
+    result = None
+
+    try:
+        result = kernel32.WaitForSingleObject(handle, 0)
+
+        if result == WAIT_TIMEOUT:
+            raise RunLockError(busy)
+
+        if result not in (WAIT_OBJECT_0, WAIT_ABANDONED):
+            raise RunLockError(
+                f"Waiting for the run lock failed: result {result:#x}, "
+                f"Windows error {ctypes.get_last_error()}."
+            )
+
+        if result == WAIT_ABANDONED:
+            warnings.warn(
+                f"The previous owner of {group}/seed{seed} ended without "
+                "releasing the lock. Check its run records.",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
+        held.add(name)
+        yield
+    finally:
+        try:
+            if result in (WAIT_OBJECT_0, WAIT_ABANDONED):
+                held.discard(name)
+
+                if not kernel32.ReleaseMutex(handle):
+                    warnings.warn(
+                        "The run lock was not released, Windows error "
+                        f"{ctypes.get_last_error()}.",
+                        RuntimeWarning,
+                        stacklevel=3,
+                    )
+        finally:
+            kernel32.CloseHandle(handle)
 
 
 def now():
@@ -217,6 +321,12 @@ def recover(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state
     if changes:
         raise RuntimeError("Working tree is not clean:\n" + changes)
 
+    with run_lock(root, group, seed):
+        return recover_locked(root, mode, group, seed, budget, rerun, commit)
+
+
+def recover_locked(root, mode, group, seed, budget, rerun, commit):
+    """The part of recover() that needs the run lock."""
     models = root / "models" / "e1"
     logs = root / "results" / "e1" / "training"
     name = run_name(group, seed, rerun)
@@ -405,12 +515,21 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
     if seed not in seeds:
         raise ValueError(f"Seed {seed} is not approved for mode '{mode}': {seeds}")
 
+    if rerun < 0:
+        raise ValueError("The rerun number cannot be negative.")
+
     budget = e1.required_budget(mode, budget)
     commit, changes = state(root)
 
     if changes:
         raise RuntimeError("Working tree is not clean:\n" + changes)
 
+    with run_lock(root, group, seed):
+        return run_locked(root, mode, group, seed, budget, rerun, commit, state)
+
+
+def run_locked(root, mode, group, seed, budget, rerun, commit, state):
+    """The part of run() that needs the run lock."""
     models = root / "models" / "e1"
     logs = root / "results" / "e1" / "training"
     manifest_path = models / f"manifest-{mode}.json"

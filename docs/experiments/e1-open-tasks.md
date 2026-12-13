@@ -27,9 +27,15 @@ repeat the training.
 - Not yet verified on a real training run.
 - It needs the training commit and a clean working tree.
 
+## Training run lock
+
+`run()` and `recover()` hold a Windows named mutex per group and seed, whatever
+the rerun number. It works on one computer only; other platforms are refused.
+`tests/test_e1_training.py` has 125 passing tests (2026-12-13, checkpoint tests
+excluded). Not yet verified on a real training run.
+
 ## Training script: known gaps
 
 | Gap | Current behavior | Needed before |
 |---|---|---|
-| Parallel rerun | `--rerun` does not detect that the earlier attempt is still running; check by hand | main runs |
 | Approved `final` budget | `--budget` is not checked against the pilot outcome; the first registered run fixes it | first main run |

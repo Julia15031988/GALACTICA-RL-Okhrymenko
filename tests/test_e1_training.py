@@ -7,9 +7,16 @@ docs/experiments/e1-v40-vs-v42-protocol.md. Final evaluation seeds
 
 import hashlib
 import json
+import os
+import queue
+import signal
 import subprocess
+import sys
+import threading
+import time
 import zipfile
 from contextlib import contextmanager
+from ctypes import wintypes
 from pathlib import Path
 
 import numpy as np
@@ -1280,3 +1287,545 @@ def test_main_dispatches_on_the_recover_flag(monkeypatch, flags, expected):
     assert calls == [
         (expected, (root, "pilot", "v40", 999), {"budget": None, "rerun": 0})
     ]
+
+
+# L1-L13: run lock of a group and seed. A real Windows mutex is used unless a test
+# installs a fake. Its name contains tmp_path, so the repository is never locked.
+
+WAIT = 60.0
+REPOSITORY = Path(__file__).resolve().parents[1]
+# A holder process: reports its PID once it owns the lock, then waits for stdin.
+HOLDER = """
+import os
+import sys
+import threading
+
+watchdog = threading.Timer(180, os._exit, [3])
+watchdog.daemon = True
+watchdog.start()
+
+from experiments import train_e1
+
+with train_e1.run_lock(sys.argv[1], "v40", 999):
+    print("locked", os.getpid(), flush=True)
+    sys.stdin.readline()
+"""
+
+
+def lock_is_free(root, group="v40", seed=999):
+    """Try to acquire the lock from another thread and release it again."""
+    outcome = []
+
+    def attempt():
+        try:
+            with train_e1.run_lock(root, group, seed):
+                outcome.append(True)
+        except train_e1.RunLockError as error:
+            if "Another training or recovery" not in str(error):
+                raise
+
+            outcome.append(False)
+
+    thread = threading.Thread(target=attempt, daemon=True)
+    thread.start()
+    thread.join(WAIT)
+    assert len(outcome) == 1, "The attempt to take the run lock did not finish."
+
+    return outcome[0]
+
+
+@contextmanager
+def held_elsewhere(root, group="v40", seed=999):
+    """Hold the lock in another thread while the block runs."""
+    acquired = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    def hold():
+        try:
+            with train_e1.run_lock(root, group, seed):
+                acquired.set()
+                release.wait(WAIT)
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+
+    try:
+        assert acquired.wait(WAIT), errors
+        yield thread
+    finally:
+        release.set()
+        thread.join(WAIT)
+
+    assert not thread.is_alive()
+    assert errors == []
+
+
+def acquire_within(root, seconds=10.0):
+    """Acquire and release in this thread, retrying until a dead owner is gone."""
+    deadline = time.monotonic() + seconds
+
+    while True:
+        try:
+            with train_e1.run_lock(root, "v40", 999):
+                return
+        except train_e1.RunLockError:
+            assert time.monotonic() < deadline, "The run lock stayed unavailable."
+            time.sleep(0.05)
+
+
+@contextmanager
+def holder_process(root, error_log):
+    """Start a process that holds the lock of v40/seed999."""
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(REPOSITORY), str(REPOSITORY / "src")]),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+    with error_log.open("w", encoding="utf-8") as errors:
+        process = subprocess.Popen(
+            [sys.executable, "-c", HOLDER, str(root)],
+            cwd=REPOSITORY,
+            env=environment,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=errors,
+            text=True,
+        )
+        lines = queue.Queue()
+        reader = threading.Thread(
+            target=lambda: lines.put(process.stdout.readline()), daemon=True
+        )
+        reader.start()
+
+        try:
+            words = lines.get(timeout=120).split()
+            assert words[:1] == ["locked"], error_log.read_text("utf-8")
+            # The venv launcher is another process than the interpreter it starts.
+            yield process, int(words[1])
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+            process.wait(timeout=30)
+            reader.join(30)
+            process.stdin.close()
+            process.stdout.close()
+
+
+@pytest.mark.parametrize("rerun", [0, 1], ids=["first-attempt", "rerun"])
+def test_run_is_refused_while_another_thread_holds_the_lock(
+    tmp_path, monkeypatch, rerun
+):
+    if rerun:
+        install_train(monkeypatch, error=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    calls = install_train(monkeypatch)
+    before = file_bytes(tmp_path)
+
+    with held_elsewhere(tmp_path) as holder:
+        with pytest.raises(train_e1.RunLockError, match="Another training"):
+            train_e1.run(tmp_path, "pilot", "v40", 999, rerun=rerun, state=clean)
+
+        # The holder was never asked to release, so run() did not wait for it.
+        assert holder.is_alive()
+
+    assert not calls
+    assert file_bytes(tmp_path) == before
+
+
+def test_recover_is_refused_while_another_thread_holds_the_lock(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+
+    with held_elsewhere(tmp_path) as holder:
+        assert_refused(tmp_path, train_e1.RunLockError, "Another training")
+        assert holder.is_alive()
+
+
+def test_lock_of_another_process_refuses_until_it_exits(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    calls = install_train(monkeypatch)
+
+    with holder_process(root, tmp_path / "holder.log") as (process, _):
+        with pytest.raises(train_e1.RunLockError, match="Another training"):
+            train_e1.run(root, "pilot", "v40", 999, state=clean)
+
+        assert not calls
+        assert not root.exists()
+
+        process.stdin.write("release\n")
+        process.stdin.flush()
+
+        assert process.wait(timeout=30) == 0
+
+    train_e1.run(root, "pilot", "v40", 999, state=clean)
+
+    assert len(calls) == 1
+
+
+def test_lock_of_a_killed_process_becomes_available(tmp_path):
+    root = tmp_path / "root"
+
+    with holder_process(root, tmp_path / "holder.log") as (process, pid):
+        assert not lock_is_free(root)
+
+        os.kill(pid, signal.SIGTERM)
+        process.wait(timeout=30)
+
+        acquire_within(root)
+
+
+def test_same_thread_cannot_enter_the_lock_twice(tmp_path):
+    with train_e1.run_lock(tmp_path, "v40", 999):
+        with (
+            pytest.raises(train_e1.RunLockError, match="Another training"),
+            train_e1.run_lock(tmp_path, "v40", 999),
+        ):
+            pytest.fail("The lock was entered twice.")
+
+        # The refused attempt did not release the lock of the outer block.
+        assert not lock_is_free(tmp_path)
+
+    assert lock_is_free(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("group", "seed"),
+    [("v42", 999), ("v40", 998)],
+    ids=["other-group", "other-seed"],
+)
+def test_lock_does_not_block_another_group_or_seed(tmp_path, group, seed):
+    with train_e1.run_lock(tmp_path, "v40", 999):
+        assert lock_is_free(tmp_path, group, seed)
+
+        with train_e1.run_lock(tmp_path, group, seed):
+            assert not lock_is_free(tmp_path, group, seed)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [None, RuntimeError("boom"), KeyboardInterrupt()],
+    ids=["success", "runtime-error", "keyboard-interrupt"],
+)
+def test_lock_is_released_after_run(tmp_path, monkeypatch, error):
+    calls = install_train(monkeypatch, error=error)
+
+    if error is None:
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+    else:
+        with pytest.raises(type(error)):
+            train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    assert len(calls) == 1
+    assert lock_is_free(tmp_path)
+
+
+def test_abandoned_lock_is_acquired_with_a_warning(tmp_path):
+    kernel32 = train_e1.load_kernel32()
+    name = train_e1.run_lock_name(tmp_path, "v40", 999)
+    handles = []
+    results = []
+
+    def abandon():
+        handle = kernel32.CreateMutexW(None, False, name)
+        handles.append(handle)
+        results.append(kernel32.WaitForSingleObject(handle, 0))
+
+    thread = threading.Thread(target=abandon, daemon=True)
+
+    try:
+        thread.start()
+        thread.join(WAIT)
+
+        assert not thread.is_alive()
+        assert results == [0]
+
+        # join() can return shortly before Windows has ended the thread.
+        with pytest.warns(RuntimeWarning, match="without releasing"):
+            acquire_within(tmp_path)
+
+        assert lock_is_free(tmp_path)
+    finally:
+        for handle in handles:
+            kernel32.CloseHandle(handle)
+
+
+def test_lock_is_held_during_training_and_registration(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    free = {}
+
+    def observe(name):
+        original = getattr(train_e1, name)
+
+        def observed(*args, **kwargs):
+            free[name] = lock_is_free(tmp_path)
+
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(train_e1, name, observed)
+
+    observe("train")
+    observe("register")
+
+    train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    assert free == {"train": False, "register": False}
+
+
+def observe_json_write(monkeypatch, root, file_name):
+    """Record whether the lock is free each time the named file is written."""
+    original = train_e1.write_new_json
+    free = []
+
+    def observed(path, data):
+        if path.name == file_name:
+            free.append(lock_is_free(root))
+
+        original(path, data)
+
+    monkeypatch.setattr(train_e1, "write_new_json", observed)
+
+    return free
+
+
+def test_lock_is_held_while_the_failure_is_recorded(tmp_path, monkeypatch):
+    install_train(monkeypatch, error=RuntimeError("boom"))
+    free = observe_json_write(monkeypatch, tmp_path, "failure.json")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    assert free == [False]
+
+
+def test_lock_is_held_while_the_recovery_is_recorded(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    free = observe_json_write(monkeypatch, tmp_path, "recovery.json")
+
+    recover_v40(tmp_path)
+
+    assert free == [False]
+    assert lock_is_free(tmp_path)
+
+
+class FakeKernel32:
+    """Stand-in for kernel32 that records every call."""
+
+    def __init__(self, handle, wait_result):
+        self.handle = handle
+        self.wait_result = wait_result
+        self.calls = []
+
+    def CreateMutexW(self, _security, _owner, _name):
+        self.calls.append(("CreateMutexW",))
+
+        return self.handle
+
+    def WaitForSingleObject(self, handle, milliseconds):
+        self.calls.append(("WaitForSingleObject", handle, milliseconds))
+
+        return self.wait_result
+
+    def ReleaseMutex(self, handle):
+        self.calls.append(("ReleaseMutex", handle))
+
+        return True
+
+    def CloseHandle(self, handle):
+        self.calls.append(("CloseHandle", handle))
+
+        return True
+
+
+@pytest.mark.parametrize(
+    ("handle", "wait_result", "message"),
+    [
+        (0, None, "Cannot create the run lock"),
+        (None, None, "Cannot create the run lock"),
+        (1234, 0xFFFFFFFF, "result 0xffffffff"),
+        (1234, 0x55, "result 0x55"),
+        (1234, 0x102, "Another training"),
+    ],
+    ids=["zero-handle", "no-handle", "wait-failed", "unknown-result", "timeout"],
+)
+def test_unavailable_mutex_refuses_the_run(
+    tmp_path, monkeypatch, handle, wait_result, message
+):
+    calls = install_train(monkeypatch)
+    fake = FakeKernel32(handle, wait_result)
+    monkeypatch.setattr(train_e1, "load_kernel32", lambda: fake)
+
+    with pytest.raises(train_e1.RunLockError, match=message):
+        train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    expected = [("CreateMutexW",)]
+
+    if handle:
+        expected += [("WaitForSingleObject", handle, 0), ("CloseHandle", handle)]
+
+    assert fake.calls == expected
+    assert not calls
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_load_kernel32_sets_the_signatures():
+    kernel32 = train_e1.load_kernel32()
+
+    assert kernel32.CreateMutexW.restype is wintypes.HANDLE
+    assert kernel32.CreateMutexW.argtypes == (
+        wintypes.LPVOID,
+        wintypes.BOOL,
+        wintypes.LPCWSTR,
+    )
+    assert kernel32.WaitForSingleObject.restype is wintypes.DWORD
+    assert kernel32.WaitForSingleObject.argtypes == (wintypes.HANDLE, wintypes.DWORD)
+
+    for function in (kernel32.ReleaseMutex, kernel32.CloseHandle):
+        assert function.restype is wintypes.BOOL
+        assert function.argtypes == (wintypes.HANDLE,)
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        lambda root: str(root).upper(),
+        lambda root: str(root).lower(),
+        lambda root: root / "x" / "..",
+        lambda root: str(root) + os.sep,
+    ],
+    ids=["upper-case", "lower-case", "dot-dot", "trailing-separator"],
+)
+def test_lock_name_agrees_for_aliases_of_the_root(tmp_path, variant):
+    root = tmp_path / "Root"
+    (root / "models" / "e1").mkdir(parents=True)
+
+    expected = train_e1.run_lock_name(root, "v40", 999)
+
+    assert train_e1.run_lock_name(variant(root), "v40", 999) == expected
+
+
+def test_lock_name_depends_on_group_and_seed_but_not_on_mode(tmp_path):
+    name = train_e1.run_lock_name(tmp_path, "v40", 999)
+
+    assert name.startswith("Global\\")
+    assert train_e1.run_lock_name(tmp_path, "v42", 999) != name
+    assert train_e1.run_lock_name(tmp_path, "v40", 998) != name
+
+    for mode in ("pilot", "pilot-repeat", "final"):
+        assert mode not in name
+
+
+def test_lock_name_agrees_through_a_junction_of_models(tmp_path):
+    target = tmp_path / "real" / "models"
+    (target / "e1").mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.mkdir()
+    link = alias / "models"
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert created.returncode == 0, f"Cannot create a junction: {created.stderr!r}"
+
+    try:
+        assert train_e1.run_lock_name(alias, "v40", 999) == train_e1.run_lock_name(
+            tmp_path / "real", "v40", 999
+        )
+    finally:
+        # Removes the junction only, not its target.
+        os.rmdir(link)
+
+
+@pytest.mark.parametrize("action", ["run", "recover"])
+def test_other_platforms_are_refused(tmp_path, monkeypatch, action):
+    calls = install_train(monkeypatch)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "linux")
+
+        with pytest.raises(train_e1.RunLockError, match="needs Windows"):
+            getattr(train_e1, action)(tmp_path, "pilot", "v40", 999, state=clean)
+
+    assert not calls
+    assert list(tmp_path.iterdir()) == []
+
+
+def dirty(_root):
+    return "abc123", " M file.py"
+
+
+@pytest.mark.parametrize(
+    ("action", "changes", "error"),
+    [
+        ("run", {"state": dirty}, RuntimeError),
+        ("run", {"mode": "debug"}, ValueError),
+        ("run", {"group": "v41"}, ValueError),
+        ("run", {"seed": 100}, ValueError),
+        ("run", {"mode": "final", "seed": 100}, ValueError),
+        ("run", {"rerun": -1}, ValueError),
+        ("recover", {"state": dirty}, RuntimeError),
+        ("recover", {"mode": "debug"}, ValueError),
+        ("recover", {"group": "v41"}, ValueError),
+        ("recover", {"seed": 100}, ValueError),
+        ("recover", {"mode": "final", "seed": 100}, ValueError),
+        ("recover", {"rerun": -1}, ValueError),
+    ],
+    ids=[
+        f"{action}-{case}"
+        for action in ("run", "recover")
+        for case in (
+            "dirty-tree",
+            "unknown-mode",
+            "unknown-group",
+            "unapproved-seed",
+            "final-without-budget",
+            "negative-rerun",
+        )
+    ],
+)
+def test_refused_request_never_loads_kernel32(
+    tmp_path, monkeypatch, action, changes, error
+):
+    loads = []
+
+    def load():
+        loads.append(True)
+
+        return FakeKernel32(1234, 0)
+
+    monkeypatch.setattr(train_e1, "load_kernel32", load)
+    install_train(monkeypatch)
+    request = {"mode": "pilot", "group": "v40", "seed": 999, "state": clean}
+
+    with pytest.raises(error):
+        getattr(train_e1, action)(tmp_path, **{**request, **changes})
+
+    assert loads == []
+
+
+def test_run_lock_is_taken_before_the_manifest_lock(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    original = train_e1.locked
+    free = []
+
+    @contextmanager
+    def observed(path):
+        free.append(lock_is_free(tmp_path))
+
+        with original(path):
+            yield
+
+    monkeypatch.setattr(train_e1, "locked", observed)
+
+    train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    # The check before training and the registration both use the manifest lock.
+    assert free == [False, False]
