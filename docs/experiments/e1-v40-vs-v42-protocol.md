@@ -6,7 +6,9 @@
   separate permission. No results exist.
 - **Code base at drafting:** commit `8114227`. A final commit is frozen before
   training.
-- **Not yet implemented:** evaluation script and training script.
+- **Implementation (2026-12-13):** `experiments/train_e1.py` and
+  `experiments/evaluate_e1.py` exist. No real E1 training or evaluation has been
+  run. Remaining gaps are listed in [e1-open-tasks.md](e1-open-tasks.md).
 
 ## 1. Question and hypothesis
 
@@ -36,6 +38,9 @@ scratch**; no existing model is loaded.
 - All runs are reported. A crashed run is repeated from the start with the
   same seed, in a new directory, and the failure is recorded. No seed is
   replaced.
+- One exception: a run whose training finished and passed the provenance check,
+  but whose registration failed, may be registered without repeating the
+  training (section 9, "Registration recovery").
 
 ### Budget
 
@@ -198,7 +203,8 @@ is applied to them.
 
 ## 9. Model protection
 
-- Outputs only under `models/e1/<group>/seed<seed>/`.
+- Outputs only under `models/e1/<group>/seed<seed>/`, or
+  `seed<seed>-rerun<k>/` for a repeated run.
 - The training script stops if that directory exists; it has no overwrite
   option. Existing models are never written.
 - Checkpoints every 50 000 steps (diagnostics only).
@@ -206,11 +212,82 @@ is applied to them.
   evaluation.
 - The checksums of the 32 existing models are verified before and after.
 
+### Provenance
+
+- **Before training** the working tree must be clean (`git status --porcelain`
+  is empty) and the current commit is recorded. Otherwise nothing is trained.
+- **After training** the commit must be unchanged and the tree still clean.
+- Training is also refused if the run is already registered, if a registered run
+  of the same mode has another commit or budget, or if a run directory exists.
+  Therefore HEAD does not change between the runs of one mode.
+
+### Registration
+
+A model is registered only by an entry in `models/e1/manifest-<mode>.json`
+(path, SHA-256, step count, commit). A model file or `run.json` alone does not
+make a model valid. A failed run is not registered:
+
+| `stage` in `failure.json` | Failure |
+|---|---|
+| `training` | training, saving, step-count check or hashing failed |
+| `provenance` | the commit changed, the tree is not clean, or this could not be checked or recorded |
+| `registration` | the manifest entry could not be added |
+
+Nothing of a failed run is deleted or overwritten: model, checkpoints, logs,
+`config.json`, `run.json` and `failure.json` are kept and the run is reported.
+A killed process or a power loss may leave no `failure.json`.
+
+### Registration recovery
+
+`train_e1.py <mode> --group <g> --seed <s> [--rerun <k>] [--budget <b>] --recover`
+registers an existing model. It never trains. All conditions must hold:
+
+1. The mode, group and seed are approved; `--budget` is given for `final` only.
+2. The tree is clean and HEAD equals the training commit.
+3. No later attempt (`rerun<k+1>`) exists.
+4. `model.zip`, `config.json`, `run.json` and `failure.json` exist and
+   `recovery.json` does not.
+5. `failure.json` has stage `registration` and records a clean, unchanged commit
+   before and after training.
+6. `config.json` matches the request and the protocol: mode, group, seed, rerun,
+   budget, environment and its arguments, policy, hyperparameters, one
+   environment, CPU, no source model, commit, clean tree.
+7. `run.json` matches the model path, budget, commit and end state.
+8. The SHA-256 of `model.zip` equals the one in `run.json`. Only then is the
+   archive opened: step count, seed and hyperparameters (except clip range) must
+   match.
+9. Either the manifest accepts a new entry (the run is not registered and the
+   other runs have the same commit and budget), or it already holds the entry of
+   an earlier, partial recovery: it has `recovered_at`, its path, SHA-256, step
+   count and commit all match, and `recovery.json` is missing. Then only
+   `recovery.json` is written and the manifest is not changed. Conditions 1-8
+   apply in both cases. An entry without `recovered_at` is refused.
+
+Recovery adds a manifest entry with `recovered_at` and writes `recovery.json`;
+no other record of the run is changed. If only writing `recovery.json` failed,
+running the command again completes it without a second entry. Recovered runs
+are named in the experiment record.
+
+A run that meets these conditions is recovered, not repeated.
+
+### Limits of recovery
+
+- It detects mistakes and corruption, not a consistent forgery of all records.
+- A run without `failure.json` cannot be recovered and is repeated.
+- It works only at the training commit. If the failure needs a code fix, the run
+  is repeated; the common commit of a mode then applies (see "Provenance").
+- Provenance compares only the state before and after training. A temporary
+  change that was reverted, or a change to Git-ignored files such as installed
+  packages, is not detected.
+- Library and platform versions are recorded but not verified by recovery.
+- Recovery must not run while a rerun of the same seed is being started.
+
 ## 10. Logs, results and backup
 
 In `results/e1/` (git-ignored), never overwritten:
 - per run: `config.json` (commit, clean tree, hyperparameters, seed, library
   versions), Monitor CSV with outcome fields, SB3 CSV log;
+- per run, when applicable: `run.json`, `failure.json`, `recovery.json`;
 - evaluation: one row per model, scenario seed and condition.
 
 Tracked in Git under `docs/experiments/e1-data/`: configs, model manifest and
@@ -246,3 +323,9 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   the budget doubling rule (section 4) and the requirement that both intervals
   exclude the target effect for rejection (section 8). Added the definition of
   the sign-flip interval (section 7). No pilot evidence involved.
+- **2026-12-13, before any training.** Approved by the project owner:
+  documentation of provenance, registration and registration recovery, the
+  exception to repeating a failed run and the rule that a recoverable run is
+  recovered (sections 3, 9 and 10), and the implementation status in the header.
+  No pilot evidence involved. Hypothesis, groups, hyperparameters, seeds,
+  budget, metrics, statistics and decision rules are unchanged.

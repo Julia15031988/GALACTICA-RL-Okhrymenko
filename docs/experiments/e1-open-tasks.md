@@ -15,8 +15,6 @@ are not.
 - The training script is `experiments/train_e1.py`. No training has been run.
 - A repeated run uses the directory `seed<seed>-rerun<k>`.
 - Backup locations are not chosen (protocol section 10).
-- The protocol header still lists the evaluation and training scripts as not
-  implemented.
 
 ## Registration recovery
 
@@ -28,8 +26,6 @@ repeat the training.
   (2026-12-13, checkpoint tests excluded). They replace `PPO.learn` with a mock.
 - Not yet verified on a real training run.
 - It needs the training commit and a clean working tree.
-- The E1 protocol does not describe recovery yet. Changing the protocol is a
-  separate step that needs approval.
 
 ## Training script: known gaps
 
