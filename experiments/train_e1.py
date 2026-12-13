@@ -16,6 +16,13 @@ registered. Limitation: only these two moments are compared, so a temporary
 change that was reverted during training is not detected. Neither are changes to
 git-ignored files, such as installed packages, or a change made between the
 second check and the registration.
+
+Recovery (`--recover`) registers a run that was trained successfully but failed
+while being added to the manifest. It never trains, keeps every original file
+and adds recovery.json. It detects mistakes and corruption, not a deliberate
+forgery of all records of a run together. It needs the training commit, so a
+run made without this function, or followed by a code fix, has to be repeated.
+Do not recover a run while a rerun of the same seed is being started.
 """
 
 import argparse
@@ -128,9 +135,12 @@ def locked(path, timeout=LOCK_TIMEOUT):
         lock.unlink(missing_ok=True)
 
 
-def register(manifest_path, key, entry):
+def register(manifest_path, key, entry, precondition=None):
     """Add one entry atomically and keep all existing entries."""
     with locked(manifest_path):
+        if precondition is not None:
+            precondition()
+
         manifest = read_manifest(manifest_path)
         check_manifest(manifest, key, entry["commit"], entry["num_timesteps"])
         manifest[key] = entry
@@ -162,8 +172,169 @@ def check_rerun(directories, rerun):
 
 
 def saved_timesteps(path):
+    return saved_data(path)["num_timesteps"]
+
+
+def require(record, expected, source):
+    """Refuse a record that lacks an expected value or holds another one."""
+    for name, value in expected.items():
+        if name not in record or record[name] != value:
+            raise ValueError(
+                f"Recovery refused: {source} has {name}={record.get(name)!r}, "
+                f"expected {value!r}."
+            )
+
+
+def saved_data(path):
     with zipfile.ZipFile(path) as archive:
-        return json.loads(archive.read("data"))["num_timesteps"]
+        return json.loads(archive.read("data"))
+
+
+def recover(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
+    """
+    Register a finished run whose registration failed. Never trains.
+
+    The current commit must be the one the model was trained at. `state` exists
+    for tests only.
+    """
+    root = Path(root)
+
+    if mode not in TRAINING_MODES:
+        raise ValueError(f"Unknown training mode: {mode}")
+
+    if group not in e1.GROUPS:
+        raise ValueError(f"Unknown group: {group}")
+
+    if seed not in e1.MODES[mode][0]:
+        raise ValueError(f"Seed {seed} is not approved for mode '{mode}'.")
+
+    if rerun < 0:
+        raise ValueError("The rerun number cannot be negative.")
+
+    budget = e1.required_budget(mode, budget)
+    commit, changes = state(root)
+
+    if changes:
+        raise RuntimeError("Working tree is not clean:\n" + changes)
+
+    models = root / "models" / "e1"
+    logs = root / "results" / "e1" / "training"
+    name = run_name(group, seed, rerun)
+    log_directory = logs / name
+    later = run_name(group, seed, rerun + 1)
+
+    def refuse_later_attempt():
+        # Choosing between two attempts of one seed would be model selection.
+        if (models / later).exists() or (logs / later).exists():
+            raise RuntimeError(f"Recovery refused: a later attempt exists: {later}")
+
+    refuse_later_attempt()
+
+    relative = f"{name}/model.zip"
+    path = e1.manifest_model_path(models, group, seed, relative)
+    records = {
+        file: log_directory / file
+        for file in ("config.json", "run.json", "failure.json")
+    }
+
+    for required in (path, *records.values()):
+        if not required.is_file():
+            raise FileNotFoundError(f"Recovery refused: missing {required}")
+
+    recovery_path = log_directory / "recovery.json"
+
+    if recovery_path.exists():
+        raise FileExistsError(f"This run was already recovered: {recovery_path}")
+
+    config, record, failure = (
+        json.loads(file.read_text("utf-8")) for file in records.values()
+    )
+    unchanged = {
+        "commit_at_end": commit,
+        "clean_tree_at_end": True,
+        "changes_at_end": "",
+    }
+
+    require(
+        failure,
+        {
+            "stage": "registration",
+            "commit_at_start": commit,
+            "clean_tree_at_start": True,
+            **unchanged,
+        },
+        "failure.json",
+    )
+    require(
+        config,
+        {
+            "mode": mode,
+            "group": group,
+            "seed": seed,
+            "rerun": rerun,
+            "training_budget": budget,
+            "environment": e1.GROUPS[group].__name__,
+            "environment_arguments": {"asteroid_count": e1.ASTEROID_COUNT},
+            "policy": "MlpPolicy",
+            "hyperparameters": HYPERPARAMETERS,
+            "n_envs": 1,
+            "device": DEVICE,
+            "source_model": None,
+            "commit": commit,
+            "clean_tree": True,
+        },
+        "config.json",
+    )
+    require(
+        record,
+        {"path": relative, "num_timesteps": budget, "commit": commit, **unchanged},
+        "run.json",
+    )
+
+    digest = e1.sha256(path)
+    require(record, {"sha256": digest}, "run.json")
+    # The hash is verified first; only then is the archive opened.
+    saved = {
+        key: value for key, value in HYPERPARAMETERS.items() if key != "clip_range"
+    }
+    require(
+        saved_data(path),
+        {"num_timesteps": budget, "seed": seed, **saved},
+        "model.zip",
+    )
+
+    entry = {
+        "path": relative,
+        "sha256": digest,
+        "num_timesteps": budget,
+        "commit": commit,
+    }
+    manifest_path = models / f"manifest-{mode}.json"
+    key = f"{group}/seed{seed}"
+    registered = read_manifest(manifest_path).get(key, {})
+    recovered_at = registered.get("recovered_at")
+
+    # An earlier recovery added this exact entry but failed to write its record.
+    if recovered_at is None or registered != {**entry, "recovered_at": recovered_at}:
+        recovered_at = now()
+        register(
+            manifest_path,
+            key,
+            {**entry, "recovered_at": recovered_at},
+            precondition=refuse_later_attempt,
+        )
+
+    write_new_json(
+        recovery_path,
+        {
+            **entry,
+            "recovered_at": recovered_at,
+            "mode": mode,
+            "failed_at": failure.get("failed_at"),
+        },
+    )
+
+    return path
 
 
 def train(model_directory, log_directory, env_class, seed, budget):
@@ -361,10 +532,16 @@ def main(argv=None):
         default=0,
         help="number of a repeated run after a failure",
     )
+    parser.add_argument(
+        "--recover",
+        action="store_true",
+        help="register a trained run after a manifest error; never trains",
+    )
     arguments = parser.parse_args(argv)
     root = Path(__file__).resolve().parents[1]
 
-    path = run(
+    action = recover if arguments.recover else run
+    path = action(
         root,
         arguments.mode,
         arguments.group,
@@ -372,7 +549,8 @@ def main(argv=None):
         budget=arguments.budget,
         rerun=arguments.rerun,
     )
-    print("Model saved to:", path)
+    done = "Model registered:" if arguments.recover else "Model saved to:"
+    print(done, path)
 
 
 if __name__ == "__main__":

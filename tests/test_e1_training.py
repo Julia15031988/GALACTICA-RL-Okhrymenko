@@ -8,6 +8,7 @@ docs/experiments/e1-v40-vs-v42-protocol.md. Final evaluation seeds
 import hashlib
 import json
 import subprocess
+import zipfile
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -884,3 +885,398 @@ def test_git_error_after_training_is_recorded(tmp_path, monkeypatch):
     assert not (logs / "run.json").exists()
     assert not (tmp_path / "models" / "e1" / "manifest-pilot.json").exists()
     assert (models / "model.zip").read_bytes() == b"model-1"
+
+
+# R1-R11: recovery of a run whose registration failed.
+
+MANIFEST = "models/e1/manifest-pilot.json"
+
+
+def broken_register(*_args, **_kwargs):
+    raise OSError("disk full")
+
+
+def forbid_train(monkeypatch):
+    """Make any call of train() fail, so that recovery provably never trains."""
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("Recovery must not train.")
+
+    monkeypatch.setattr(train_e1, "train", forbidden)
+
+
+def make_recoverable(monkeypatch, root, groups=("v40",), mode="pilot", seed=999):
+    """
+    Train with a mocked PPO.learn and let only the registration fail.
+
+    Afterwards PPO.learn raises again and train() is forbidden.
+    """
+    with monkeypatch.context() as patch:
+        install_learn(patch)
+        patch.setattr(train_e1, "register", broken_register)
+
+        for group in groups:
+            with pytest.raises(OSError, match="disk full"):
+                train_e1.run(root, mode, group, seed, state=clean)
+
+    forbid_train(monkeypatch)
+
+
+def recover_v40(root, **kwargs):
+    return train_e1.recover(root, "pilot", "v40", 999, state=clean, **kwargs)
+
+
+def edit_json(path, /, **changes):
+    path.write_text(json.dumps({**read_json(path), **changes}), "utf-8")
+
+
+def assert_refused(root, error, message, **kwargs):
+    """Recovery of the v40 pilot run fails and writes or changes nothing."""
+    before = file_bytes(root)
+
+    with pytest.raises(error, match=message):
+        recover_v40(root, **kwargs)
+
+    assert file_bytes(root) == before
+
+
+@pytest.mark.parametrize(
+    ("mode", "seed", "budget"),
+    [("pilot", 999, BUDGET), ("pilot-repeat", 998, DOUBLED_BUDGET)],
+)
+def test_recovery_registers_both_groups(tmp_path, monkeypatch, mode, seed, budget):
+    make_recoverable(monkeypatch, tmp_path, ("v40", "v42"), mode, seed)
+    models = tmp_path / "models" / "e1"
+    manifest_name = f"models/e1/manifest-{mode}.json"
+    registered = {}
+
+    for group, _ in GROUP_CLASSES:
+        logs = tmp_path / "results" / "e1" / "training" / group / f"seed{seed}"
+        before = file_bytes(tmp_path)
+        failed_at = read_json(logs / "failure.json")["failed_at"]
+
+        path = train_e1.recover(tmp_path, mode, group, seed, state=clean)
+
+        after = file_bytes(tmp_path)
+        manifest = read_json(models / f"manifest-{mode}.json")
+        record = read_json(logs / "recovery.json")
+        added = manifest[f"{group}/seed{seed}"]
+        relative = f"{group}/seed{seed}/model.zip"
+        recovery_name = f"results/e1/training/{group}/seed{seed}/recovery.json"
+
+        assert path == models / relative
+        assert added == {
+            "path": relative,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "num_timesteps": budget,
+            "commit": "abc123",
+            "recovered_at": added["recovered_at"],
+        }
+        assert added["recovered_at"]
+        assert record["mode"] == mode
+        assert record["failed_at"] == failed_at
+        assert record["recovered_at"] == added["recovered_at"]
+        assert set(after) - set(before) == {recovery_name, manifest_name} - set(before)
+        assert all(
+            after[name] == data
+            for name, data in before.items()
+            if name != manifest_name
+        )
+        assert {key: manifest[key] for key in registered} == registered
+        registered = manifest
+
+    loaded = e1.collect_models(tmp_path, mode, budget)
+
+    assert [item[1] for item in loaded] == ["v40", "v42"]
+
+
+def test_failed_training_cannot_be_recovered(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        install_train(patch, error=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    forbid_train(monkeypatch)
+
+    assert_refused(tmp_path, FileNotFoundError, "Recovery refused: missing")
+
+
+@pytest.mark.parametrize(
+    "end_state",
+    [("def456", ""), ("abc123", " M src/x.py")],
+    ids=["commit-changed", "dirty"],
+)
+def test_refused_provenance_cannot_be_recovered(tmp_path, monkeypatch, end_state):
+    state, _ = make_state(("abc123", ""), end_state)
+
+    with monkeypatch.context() as patch:
+        install_train(patch)
+
+        with pytest.raises(train_e1.ProvenanceError):
+            train_e1.run(tmp_path, "pilot", "v40", 999, state=state)
+
+    forbid_train(monkeypatch)
+
+    assert_refused(tmp_path, ValueError, "failure.json has stage='provenance'")
+
+
+def test_recovery_refuses_a_changed_model(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    models, _ = run_directories(tmp_path)
+    data = bytearray((models / "model.zip").read_bytes())
+    data[len(data) // 2] ^= 1
+    (models / "model.zip").write_bytes(bytes(data))
+
+    assert_refused(tmp_path, ValueError, "run.json has sha256")
+
+
+@pytest.mark.parametrize(
+    ("changes", "error", "message"),
+    [
+        (
+            {"state": lambda _root: ("def456", "")},
+            ValueError,
+            "failure.json has commit_at_start",
+        ),
+        (
+            {"state": lambda _root: ("abc123", " M src/x.py")},
+            RuntimeError,
+            "not clean",
+        ),
+        ({"budget": BUDGET}, ValueError, "budget cannot be chosen"),
+        ({"seed": 998}, ValueError, "Seed 998 is not approved"),
+        ({"rerun": -1}, ValueError, "negative"),
+        ({"group": "v41"}, ValueError, "Unknown group"),
+        ({"mode": "debug"}, ValueError, "Unknown training mode"),
+    ],
+    ids=[
+        "other-commit",
+        "dirty-tree",
+        "budget-in-pilot",
+        "seed-998-in-pilot",
+        "negative-rerun",
+        "unknown-group",
+        "unknown-mode",
+    ],
+)
+def test_invalid_recovery_request_writes_nothing(
+    tmp_path, monkeypatch, changes, error, message
+):
+    make_recoverable(monkeypatch, tmp_path)
+    request = {"mode": "pilot", "group": "v40", "seed": 999, "state": clean}
+    before = file_bytes(tmp_path)
+
+    with pytest.raises(error, match=message):
+        train_e1.recover(tmp_path, **{**request, **changes})
+
+    assert file_bytes(tmp_path) == before
+    assert not (tmp_path / MANIFEST).exists()
+
+
+@pytest.mark.parametrize(
+    "missing", ["model.zip", "config.json", "run.json", "failure.json"]
+)
+def test_recovery_refuses_a_missing_file(tmp_path, monkeypatch, missing):
+    make_recoverable(monkeypatch, tmp_path)
+    models, logs = run_directories(tmp_path)
+    ((models if missing == "model.zip" else logs) / missing).unlink()
+
+    assert_refused(tmp_path, FileNotFoundError, "Recovery refused: missing")
+    assert not (tmp_path / MANIFEST).exists()
+
+
+@pytest.mark.parametrize("location", [0, 1], ids=["models", "results"])
+def test_recovery_refuses_when_a_later_attempt_exists(tmp_path, monkeypatch, location):
+    make_recoverable(monkeypatch, tmp_path)
+    train_e1.register(tmp_path / MANIFEST, "v42/seed999", entry(group="v42"))
+    run_directories(tmp_path, "seed999-rerun1")[location].mkdir(parents=True)
+
+    assert_refused(tmp_path, RuntimeError, "a later attempt exists")
+
+
+@pytest.mark.parametrize("location", [0, 1], ids=["models", "results"])
+def test_later_attempt_appearing_before_the_write_is_refused(
+    tmp_path, monkeypatch, location
+):
+    make_recoverable(monkeypatch, tmp_path)
+    later = run_directories(tmp_path, "seed999-rerun1")[location]
+    original = train_e1.locked
+    entered = []
+
+    @contextmanager
+    def racing(path):
+        with original(path):
+            entered.append(path)
+            later.mkdir(parents=True)
+            yield
+
+    monkeypatch.setattr(train_e1, "locked", racing)
+
+    assert_refused(tmp_path, RuntimeError, "a later attempt exists")
+    assert entered == [tmp_path / MANIFEST]
+    assert not (tmp_path / MANIFEST).exists()
+
+
+def test_second_recovery_is_refused(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    recover_v40(tmp_path)
+
+    assert_refused(tmp_path, FileExistsError, "already recovered")
+    assert list(read_json(tmp_path / MANIFEST)) == ["v40/seed999"]
+
+
+def half_recover(monkeypatch, root):
+    """Recover up to the manifest entry; writing recovery.json fails."""
+    original = train_e1.write_new_json
+
+    def failing(path, data):
+        if path.name == "recovery.json":
+            raise OSError("cannot write recovery")
+
+        original(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(train_e1, "write_new_json", failing)
+
+        with pytest.raises(OSError, match="cannot write recovery"):
+            recover_v40(root)
+
+
+def test_recovery_completes_after_a_failed_recovery_record(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    original = file_bytes(tmp_path)
+    half_recover(monkeypatch, tmp_path)
+    before = file_bytes(tmp_path)
+    _, logs = run_directories(tmp_path)
+    added = read_json(tmp_path / MANIFEST)["v40/seed999"]
+
+    assert set(before) - set(original) == {MANIFEST}
+    assert {name: before[name] for name in original} == original
+
+    recover_v40(tmp_path)
+
+    after = file_bytes(tmp_path)
+    record = read_json(logs / "recovery.json")
+
+    assert set(after) - set(before) == {"results/e1/training/v40/seed999/recovery.json"}
+    assert {name: after[name] for name in before} == before
+    assert list(read_json(tmp_path / MANIFEST)) == ["v40/seed999"]
+    assert record["recovered_at"] == added["recovered_at"]
+
+
+def test_half_recovered_run_with_a_later_attempt_stays_as_it_is(tmp_path, monkeypatch):
+    """Characterization: the entry stays registered without recovery.json."""
+    make_recoverable(monkeypatch, tmp_path)
+    half_recover(monkeypatch, tmp_path)
+    run_directories(tmp_path, "seed999-rerun1")[0].mkdir(parents=True)
+
+    assert_refused(tmp_path, RuntimeError, "a later attempt exists")
+    assert "recovered_at" in read_json(tmp_path / MANIFEST)["v40/seed999"]
+
+
+@pytest.mark.parametrize(
+    ("file", "field", "value"),
+    [
+        ("run.json", "num_timesteps", DOUBLED_BUDGET),
+        ("run.json", "path", "v42/seed999/model.zip"),
+        ("run.json", "commit_at_end", "def456"),
+        ("config.json", "seed", 998),
+        ("config.json", "rerun", 1),
+        ("config.json", "environment", "SpaceEnvV42"),
+        ("config.json", "hyperparameters", {**HYPERPARAMETERS, "gamma": 0.95}),
+        ("failure.json", "stage", "training"),
+        ("failure.json", "clean_tree_at_end", False),
+    ],
+)
+def test_recovery_refuses_a_contradicting_record(
+    tmp_path, monkeypatch, file, field, value
+):
+    make_recoverable(monkeypatch, tmp_path)
+    _, logs = run_directories(tmp_path)
+    edit_json(logs / file, **{field: value})
+
+    assert_refused(tmp_path, ValueError, f"{file} has {field}=")
+    assert not (tmp_path / MANIFEST).exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("num_timesteps", 500_000), ("seed", 998)]
+)
+def test_recovery_checks_the_saved_model_content(tmp_path, monkeypatch, field, value):
+    make_recoverable(monkeypatch, tmp_path)
+    models, logs = run_directories(tmp_path)
+    path = models / "model.zip"
+
+    with zipfile.ZipFile(path) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+
+    members["data"] = json.dumps({**json.loads(members["data"]), field: value})
+
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+
+    edit_json(logs / "run.json", sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    assert_refused(tmp_path, ValueError, f"model.zip has {field}={value}")
+    assert not (tmp_path / MANIFEST).exists()
+
+
+@pytest.mark.parametrize(
+    ("key", "existing", "error", "message"),
+    [
+        ("v40/seed999", entry(), FileExistsError, "already registered"),
+        (
+            "v40/seed999",
+            {**entry(), "recovered_at": "2026-12-01T00:00:00+00:00"},
+            FileExistsError,
+            "already registered",
+        ),
+        (
+            "v42/seed999",
+            entry(group="v42", commit="def456"),
+            RuntimeError,
+            "trained at commit def456",
+        ),
+    ],
+    ids=["same-key", "same-key-recovered", "other-group-other-commit"],
+)
+def test_recovery_respects_existing_manifest_entries(
+    tmp_path, monkeypatch, key, existing, error, message
+):
+    make_recoverable(monkeypatch, tmp_path)
+    train_e1.register(tmp_path / MANIFEST, key, existing)
+
+    assert_refused(tmp_path, error, message)
+
+    _, logs = run_directories(tmp_path)
+    assert not (logs / "recovery.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [(["--recover"], "recover"), ([], "run")],
+    ids=["recover", "run"],
+)
+def test_main_dispatches_on_the_recover_flag(monkeypatch, flags, expected):
+    calls = []
+
+    def recorder(name):
+        def action(*args, **kwargs):
+            calls.append((name, args, kwargs))
+
+            return Path("model.zip")
+
+        return action
+
+    # main() uses the real repository root, so both actions must be replaced.
+    monkeypatch.setattr(train_e1, "recover", recorder("recover"))
+    monkeypatch.setattr(train_e1, "run", recorder("run"))
+
+    train_e1.main(["pilot", "--group", "v40", "--seed", "999", *flags])
+
+    root = Path(train_e1.__file__).resolve().parents[1]
+    assert calls == [
+        (expected, (root, "pilot", "v40", 999), {"budget": None, "rerun": 0})
+    ]
