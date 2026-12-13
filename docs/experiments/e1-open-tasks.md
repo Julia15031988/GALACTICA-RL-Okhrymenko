@@ -22,8 +22,7 @@ Implemented in `experiments/train_e1.py`. `--recover` registers a finished model
 whose registration failed (`failure.json` has stage `registration`). It does not
 repeat the training.
 
-- Tests R1-R11 pass; `tests/test_e1_training.py` has 83 passing tests
-  (2026-12-13, checkpoint tests excluded). They replace `PPO.learn` with a mock.
+- Tests R1-R11 pass. They replace `PPO.learn` with a mock.
 - Not yet verified on a real training run.
 - It needs the training commit and a clean working tree.
 
@@ -31,8 +30,23 @@ repeat the training.
 
 `run()` and `recover()` hold a Windows named mutex per group and seed, whatever
 the rerun number. It works on one computer only; other platforms are refused.
-`tests/test_e1_training.py` has 125 passing tests (2026-12-13, checkpoint tests
-excluded). Not yet verified on a real training run.
+Not yet verified on a real training run.
+
+## Recoverable run protection
+
+`--rerun` is refused while an earlier attempt can be recovered or its state is
+unknown; `--code-fix` is the only exception (protocol section 9, "Repeating a
+run").
+
+- `tests/test_e1_training.py` has 204 passing tests (2026-12-13, checkpoint
+  tests excluded). Access errors are simulated, and a full `run()` with a real
+  Git repository is not tested. Not yet verified on a real training run.
+- Not enforced by the script: the written justification of a code fix, rejection
+  of cosmetic changes, and stopping a series after a defect.
+- No procedure exists for continuing a stopped series; it needs a separate
+  approval.
+- Accepted limitation: a `rerun<k+1>` directory without `config.json` blocks
+  recovery of attempt `k`.
 
 ## Training script: known gaps
 

@@ -38,9 +38,9 @@ scratch**; no existing model is loaded.
 - All runs are reported. A crashed run is repeated from the start with the
   same seed, in a new directory, and the failure is recorded. No seed is
   replaced.
-- One exception: a run whose training finished and passed the provenance check,
-  but whose registration failed, may be registered without repeating the
-  training (section 9, "Registration recovery").
+- Exceptions: a run that can be recovered is registered without repeating the
+  training (section 9, "Registration recovery") and may be repeated only after
+  a code fix (section 9, "Repeating a run").
 
 ### Budget
 
@@ -244,7 +244,8 @@ registers an existing model. It never trains. All conditions must hold:
 
 1. The mode, group and seed are approved; `--budget` is given for `final` only.
 2. The tree is clean and HEAD equals the training commit.
-3. No later attempt (`rerun<k+1>`) exists.
+3. No later attempt (`rerun<k+1>`) exists. Any directory of that name in
+   `models/e1/` or `results/e1/training/` counts, even an empty one.
 4. `model.zip`, `config.json`, `run.json` and `failure.json` exist and
    `recovery.json` does not.
 5. `failure.json` has stage `registration` and records a clean, unchanged commit
@@ -268,19 +269,82 @@ no other record of the run is changed. If only writing `recovery.json` failed,
 running the command again completes it without a second entry. Recovered runs
 are named in the experiment record.
 
-A run that meets these conditions is recovered, not repeated.
+A run that meets these conditions is recovered, not repeated. The only
+exception is a code fix (see "Repeating a run").
+
+### Repeating a run
+
+`--rerun <k>` starts attempt `k`. It needs attempt `k-1`, and all the rules of
+"Provenance" still apply. Earlier attempts are checked from `k-1` backwards,
+up to the first one with a `config.json`, so an empty directory cannot hide an
+older attempt. The check reads only and uses the same function as recovery, at
+the commit and budget recorded by the attempt.
+
+Damage to the records of one attempt and damage to the manifest are different
+cases. The records of an attempt describe that run only, so confirmed damage
+proves that it cannot be recovered. The manifest describes all runs of a mode,
+so a damaged or unreadable manifest proves nothing and blocks every repeat. A
+missing manifest counts as empty.
+
+- **Refused:** the manifest is damaged or cannot be read; an earlier attempt can
+  be recovered and no code fix is given; it has `recovery.json` but no manifest
+  entry; or its state cannot be determined (read or access error,
+  `config.json` of another run, unexpected error).
+- **Allowed:** recovery is proven impossible: a required file of the attempt is
+  missing, its record or `model.zip` is damaged or does not match, the failure
+  was not at the registration stage, or an intact manifest rejects the entry.
+
+#### Code fix
+
+`--code-fix "<reason>"` allows repeating a run that could be recovered. Before
+the command is run, the experiment record states:
+
+1. the concrete defect;
+2. its effect on the experiment;
+3. why it justifies training again.
+
+`<reason>` names that defect. A cosmetic change (comments, formatting, renaming
+without a change of behaviour) is not a valid reason.
+
+The script requires a non-empty reason and a HEAD that is a later commit than
+the one of the nearest started attempt and changes at least one `.py` file in
+`src/` or `experiments/`. Documentation changes do not count. The script cannot
+check the three points above or tell a cosmetic change from a fix. The option
+overrides no other rule.
+
+#### Defect found during a series
+
+If a defect that affects the experiment is found after at least one model of a
+mode is registered, the series of that mode is stopped. No run of the mode is
+trained, repeated or recovered until the project owner approves how to proceed.
+Nothing is deleted. The script does not enforce this.
+
+### Run lock
+
+Training and recovery of one group and seed hold the same Windows named mutex
+for their whole duration, so they cannot run at the same time. The system
+releases it if the process dies. Other platforms are refused.
 
 ### Limits of recovery
 
 - It detects mistakes and corruption, not a consistent forgery of all records.
 - A run without `failure.json` cannot be recovered and is repeated.
 - It works only at the training commit. If the failure needs a code fix, the run
-  is repeated; the common commit of a mode then applies (see "Provenance").
+  is repeated with `--code-fix`. The common commit of a mode still applies (see
+  "Provenance"), so this works only while no run of the mode is registered.
 - Provenance compares only the state before and after training. A temporary
   change that was reverted, or a change to Git-ignored files such as installed
   packages, is not detected.
 - Library and platform versions are recorded but not verified by recovery.
-- Recovery must not run while a rerun of the same seed is being started.
+- The run lock covers one Windows computer. It does not protect a folder shared
+  between computers.
+- A manifest that was deleted, or edited so that it stays valid, is not
+  necessarily detected.
+- If attempt `k` can be recovered and a directory of `k+1` exists without a
+  `config.json` (created by hand or by an early crash), `--rerun` requires
+  recovery and recovery refuses the later attempt. Only a code fix allows a new
+  run; if other runs of the mode are registered, the seed stays blocked until
+  the protocol is amended. Nothing is deleted to get around this.
 
 ## 10. Logs, results and backup
 
@@ -288,6 +352,9 @@ In `results/e1/` (git-ignored), never overwritten:
 - per run: `config.json` (commit, clean tree, hyperparameters, seed, library
   versions), Monitor CSV with outcome fields, SB3 CSV log;
 - per run, when applicable: `run.json`, `failure.json`, `recovery.json`;
+- `config.json` of a repeated run records under `repeat` why earlier attempts
+  were not recovered and, for a code fix, the reason, the previous attempt, both
+  commits and the changed files;
 - evaluation: one row per model, scenario seed and condition.
 
 Tracked in Git under `docs/experiments/e1-data/`: configs, model manifest and
@@ -329,3 +396,8 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   recovered (sections 3, 9 and 10), and the implementation status in the header.
   No pilot evidence involved. Hypothesis, groups, hyperparameters, seeds,
   budget, metrics, statistics and decision rules are unchanged.
+- **2026-12-13, before any training.** Approved by the project owner: rules for
+  repeating a run, the code-fix exception and its documentation, stopping a
+  series after a defect, and the run lock (sections 3, 9 and 10). No pilot
+  evidence involved. Hypothesis, groups, hyperparameters, seeds, budget,
+  metrics, statistics and decision rules are unchanged.

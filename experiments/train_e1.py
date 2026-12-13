@@ -27,6 +27,12 @@ Run lock: run() and recover() hold a Windows named mutex for the group and seed,
 whatever the rerun number, so two of them cannot work on one seed at a time.
 Windows removes it when its processes end, so there is no stale lock to delete.
 It works on one computer only. Other platforms are refused.
+
+Repeating a run: `--rerun` is refused while an earlier attempt can be
+recovered, and whenever that cannot be determined, for example because a file
+cannot be read. `--code-fix` with a reason allows it after a commit that
+changed Python code in src/ or experiments/. The reasons are recorded in
+config.json of the new run.
 """
 
 import argparse
@@ -35,6 +41,8 @@ import hashlib
 import json
 import os
 import platform
+import stat
+import subprocess
 import sys
 import threading
 import time
@@ -82,6 +90,18 @@ _thread_locks = threading.local()
 
 class ProvenanceError(RuntimeError):
     """The code of the repository changed while a model was being trained."""
+
+
+class NotRecoverable(Exception):
+    """The records and files of an attempt prove that it cannot be recovered."""
+
+
+class UnrecoverableValue(NotRecoverable, ValueError):
+    """A record or a file holds content that recovery cannot accept."""
+
+
+class UnrecoverableMissing(NotRecoverable, FileNotFoundError):
+    """A file that recovery needs does not exist."""
 
 
 class RunLockError(RuntimeError):
@@ -189,10 +209,31 @@ def run_name(group, seed, rerun=0):
 
 
 def read_manifest(path):
-    if not path.exists():
+    # Only a missing file means "no entries". Other read errors are raised.
+    try:
+        content = path.read_text("utf-8")
+    except FileNotFoundError:
         return {}
 
-    return json.loads(path.read_text("utf-8"))
+    return json.loads(content)
+
+
+def file_exists(path):
+    """
+    Tell whether a file exists; raise when that cannot be determined.
+
+    Path.is_file() returns False for some read errors, such as a drive that is
+    not ready.
+    """
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return False
+
+    if not stat.S_ISREG(mode):
+        raise OSError(f"Not a regular file: {path}")
+
+    return True
 
 
 def check_manifest(manifest, key, commit, budget):
@@ -279,19 +320,265 @@ def saved_timesteps(path):
     return saved_data(path)["num_timesteps"]
 
 
-def require(record, expected, source):
+def require(record, expected, source, error=UnrecoverableValue):
     """Refuse a record that lacks an expected value or holds another one."""
+    if not isinstance(record, dict):
+        raise error(f"Recovery refused: {source} is not a record.")
+
     for name, value in expected.items():
         if name not in record or record[name] != value:
-            raise ValueError(
+            raise error(
                 f"Recovery refused: {source} has {name}={record.get(name)!r}, "
                 f"expected {value!r}."
             )
 
 
+def read_record(path):
+    """Read a JSON record. Damaged content differs from a failed read."""
+    content = path.read_bytes()
+
+    try:
+        record = json.loads(content.decode("utf-8"))
+    except ValueError as error:
+        raise UnrecoverableValue(
+            f"Recovery refused: {path.name} is damaged: {error}"
+        ) from error
+
+    if not isinstance(record, dict):
+        raise UnrecoverableValue(f"Recovery refused: {path.name} is not a record.")
+
+    return record
+
+
 def saved_data(path):
     with zipfile.ZipFile(path) as archive:
         return json.loads(archive.read("data"))
+
+
+def check_recoverable(
+    models, logs, mode, group, seed, attempt, *, commit=None, budget=None
+):
+    """
+    Check the records and files of one attempt. Reads only, writes nothing.
+
+    `commit` and `budget` default to the values recorded by the attempt itself.
+    Returns the manifest entry and failure.json. NotRecoverable means proof that
+    recovery cannot succeed; any other exception means that this is unknown.
+    The manifest and later attempts are checked by the callers.
+    """
+    name = run_name(group, seed, attempt)
+    log_directory = logs / name
+    relative = f"{name}/model.zip"
+    path = e1.manifest_model_path(models, group, seed, relative)
+    records = {
+        file: log_directory / file
+        for file in ("config.json", "run.json", "failure.json")
+    }
+
+    for required in (path, *records.values()):
+        if not file_exists(required):
+            raise UnrecoverableMissing(f"Recovery refused: missing {required}")
+
+    recovery_path = log_directory / "recovery.json"
+
+    if file_exists(recovery_path):
+        raise FileExistsError(f"This run was already recovered: {recovery_path}")
+
+    failure = read_record(records["failure.json"])
+
+    if commit is None:
+        commit = failure.get("commit_at_start")
+
+    unchanged = {
+        "commit_at_end": commit,
+        "clean_tree_at_end": True,
+        "changes_at_end": "",
+    }
+
+    require(
+        failure,
+        {
+            "stage": "registration",
+            "commit_at_start": commit,
+            "clean_tree_at_start": True,
+            **unchanged,
+        },
+        "failure.json",
+    )
+
+    config = read_record(records["config.json"])
+    # A record of another run is not proof about this one.
+    require(
+        config,
+        {"mode": mode, "group": group, "seed": seed, "rerun": attempt},
+        "config.json",
+        error=ValueError,
+    )
+
+    if budget is None:
+        # Only the final mode has a choice; the others have one fixed budget.
+        if mode != "final":
+            budget = e1.required_budget(mode)
+        elif config.get("training_budget") == e1.DOUBLED_BUDGET:
+            budget = e1.DOUBLED_BUDGET
+        else:
+            budget = e1.BASE_BUDGET
+
+    require(
+        config,
+        {
+            "training_budget": budget,
+            "environment": e1.GROUPS[group].__name__,
+            "environment_arguments": {"asteroid_count": e1.ASTEROID_COUNT},
+            "policy": "MlpPolicy",
+            "hyperparameters": HYPERPARAMETERS,
+            "n_envs": 1,
+            "device": DEVICE,
+            "source_model": None,
+            "commit": commit,
+            "clean_tree": True,
+        },
+        "config.json",
+    )
+    record = read_record(records["run.json"])
+    require(
+        record,
+        {"path": relative, "num_timesteps": budget, "commit": commit, **unchanged},
+        "run.json",
+    )
+
+    digest = e1.sha256(path)
+    require(record, {"sha256": digest}, "run.json")
+    # The hash is verified first; only then is the archive opened.
+    saved = {
+        key: value for key, value in HYPERPARAMETERS.items() if key != "clip_range"
+    }
+
+    try:
+        data = saved_data(path)
+    except (zipfile.BadZipFile, KeyError, ValueError) as error:
+        raise UnrecoverableValue(
+            f"Recovery refused: model.zip is damaged: {error!r}"
+        ) from error
+
+    require(data, {"num_timesteps": budget, "seed": seed, **saved}, "model.zip")
+
+    entry = {
+        "path": relative,
+        "sha256": digest,
+        "num_timesteps": budget,
+        "commit": commit,
+    }
+
+    return entry, failure
+
+
+def code_changes(root, old, new):
+    """Python files of src/ and experiments/ changed from `old` to its successor."""
+
+    def git(*arguments):
+        return subprocess.run(
+            ["git", *arguments], cwd=root, capture_output=True, text=True
+        )
+
+    ancestor = git("merge-base", "--is-ancestor", old, new)
+
+    if ancestor.returncode == 1:
+        return []
+
+    ancestor.check_returncode()
+    changed = git("diff", "--name-only", old, new, "--", "src", "experiments")
+    changed.check_returncode()
+
+    return [name for name in changed.stdout.splitlines() if name.endswith(".py")]
+
+
+def check_repeat(root, mode, group, seed, rerun, commit, code_fix):
+    """
+    Allow a repeated run only if no earlier attempt has to be recovered.
+
+    Attempts are checked backwards until one that run() started, which has a
+    config.json: an empty or skipped number cannot hide an older attempt.
+    Returns what config.json of the new run records about this decision.
+    """
+    models = root / "models" / "e1"
+    logs = root / "results" / "e1" / "training"
+    manifest = read_manifest(models / f"manifest-{mode}.json")
+    reasons = {}
+    fix = None
+
+    for attempt in reversed(range(rerun)):
+        name = run_name(group, seed, attempt)
+        log_directory = logs / name
+        recovery_path = log_directory / "recovery.json"
+
+        # A recovered run without a manifest entry is an inconsistent state.
+        if file_exists(recovery_path):
+            raise FileExistsError(
+                f"Rerun refused: {name} has recovery.json but no manifest entry."
+            )
+
+        started = file_exists(log_directory / "config.json")
+        previous = None
+        recoverable = False
+
+        try:
+            entry, _ = check_recoverable(models, logs, mode, group, seed, attempt)
+            previous = entry["commit"]
+
+            try:
+                check_manifest(
+                    manifest,
+                    f"{group}/seed{seed}",
+                    previous,
+                    entry["num_timesteps"],
+                )
+            except RuntimeError as error:
+                reasons[name] = f"the manifest rejects it: {error}"
+            else:
+                recoverable = True
+        except NotRecoverable as error:
+            reasons[name] = str(error)
+
+        if code_fix is not None and started and fix is None:
+            if previous is None:
+                previous = read_record(log_directory / "config.json").get("commit")
+
+            if not isinstance(previous, str) or previous == commit:
+                raise ValueError("--code-fix needs a HEAD that differs from the run.")
+
+            changed = code_changes(root, previous, commit)
+
+            if not changed:
+                raise ValueError(
+                    "--code-fix needs a later commit that changes Python code in "
+                    "src/ or experiments/."
+                )
+
+            fix = {
+                "reason": code_fix.strip(),
+                "previous_attempt": name,
+                "previous_commit": previous,
+                "new_commit": commit,
+                "changed_files": changed,
+            }
+
+        if recoverable:
+            if fix is None:
+                raise RuntimeError(
+                    f"Rerun refused: {name} can be recovered. Use --recover at "
+                    f"commit {previous}."
+                )
+
+            reasons[name] = "repeated because of a code fix"
+
+        if started:
+            break
+
+    if code_fix is not None and fix is None:
+        raise ValueError("--code-fix cannot be verified: no earlier run was started.")
+
+    return {"not_recovered": reasons, "code_fix": fix}
 
 
 def recover(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
@@ -340,85 +627,11 @@ def recover_locked(root, mode, group, seed, budget, rerun, commit):
 
     refuse_later_attempt()
 
-    relative = f"{name}/model.zip"
-    path = e1.manifest_model_path(models, group, seed, relative)
-    records = {
-        file: log_directory / file
-        for file in ("config.json", "run.json", "failure.json")
-    }
-
-    for required in (path, *records.values()):
-        if not required.is_file():
-            raise FileNotFoundError(f"Recovery refused: missing {required}")
-
+    entry, failure = check_recoverable(
+        models, logs, mode, group, seed, rerun, commit=commit, budget=budget
+    )
+    path = models / entry["path"]
     recovery_path = log_directory / "recovery.json"
-
-    if recovery_path.exists():
-        raise FileExistsError(f"This run was already recovered: {recovery_path}")
-
-    config, record, failure = (
-        json.loads(file.read_text("utf-8")) for file in records.values()
-    )
-    unchanged = {
-        "commit_at_end": commit,
-        "clean_tree_at_end": True,
-        "changes_at_end": "",
-    }
-
-    require(
-        failure,
-        {
-            "stage": "registration",
-            "commit_at_start": commit,
-            "clean_tree_at_start": True,
-            **unchanged,
-        },
-        "failure.json",
-    )
-    require(
-        config,
-        {
-            "mode": mode,
-            "group": group,
-            "seed": seed,
-            "rerun": rerun,
-            "training_budget": budget,
-            "environment": e1.GROUPS[group].__name__,
-            "environment_arguments": {"asteroid_count": e1.ASTEROID_COUNT},
-            "policy": "MlpPolicy",
-            "hyperparameters": HYPERPARAMETERS,
-            "n_envs": 1,
-            "device": DEVICE,
-            "source_model": None,
-            "commit": commit,
-            "clean_tree": True,
-        },
-        "config.json",
-    )
-    require(
-        record,
-        {"path": relative, "num_timesteps": budget, "commit": commit, **unchanged},
-        "run.json",
-    )
-
-    digest = e1.sha256(path)
-    require(record, {"sha256": digest}, "run.json")
-    # The hash is verified first; only then is the archive opened.
-    saved = {
-        key: value for key, value in HYPERPARAMETERS.items() if key != "clip_range"
-    }
-    require(
-        saved_data(path),
-        {"num_timesteps": budget, "seed": seed, **saved},
-        "model.zip",
-    )
-
-    entry = {
-        "path": relative,
-        "sha256": digest,
-        "num_timesteps": budget,
-        "commit": commit,
-    }
     manifest_path = models / f"manifest-{mode}.json"
     key = f"{group}/seed{seed}"
     registered = read_manifest(manifest_path).get(key, {})
@@ -496,7 +709,17 @@ def train(model_directory, log_directory, env_class, seed, budget):
     return path
 
 
-def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
+def run(
+    root,
+    mode,
+    group,
+    seed,
+    *,
+    budget=None,
+    rerun=0,
+    code_fix=None,
+    state=e1.git_state,
+):
     """
     Train one run of a mode and register its model.
 
@@ -518,6 +741,9 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
     if rerun < 0:
         raise ValueError("The rerun number cannot be negative.")
 
+    if code_fix is not None and (not rerun or not code_fix.strip()):
+        raise ValueError("--code-fix needs a rerun and a non-empty reason.")
+
     budget = e1.required_budget(mode, budget)
     commit, changes = state(root)
 
@@ -525,10 +751,12 @@ def run(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
         raise RuntimeError("Working tree is not clean:\n" + changes)
 
     with run_lock(root, group, seed):
-        return run_locked(root, mode, group, seed, budget, rerun, commit, state)
+        return run_locked(
+            root, mode, group, seed, budget, rerun, commit, code_fix, state
+        )
 
 
-def run_locked(root, mode, group, seed, budget, rerun, commit, state):
+def run_locked(root, mode, group, seed, budget, rerun, commit, code_fix, state):
     """The part of run() that needs the run lock."""
     models = root / "models" / "e1"
     logs = root / "results" / "e1" / "training"
@@ -556,6 +784,11 @@ def run_locked(root, mode, group, seed, budget, rerun, commit, state):
     relative = f"{run_name(group, seed, rerun)}/model.zip"
     # Refuses links that would lead the model outside its directory.
     e1.manifest_model_path(models, group, seed, relative)
+    repeat = (
+        check_repeat(root, mode, group, seed, rerun, commit, code_fix)
+        if rerun
+        else None
+    )
 
     model_directory.mkdir(parents=True)
     log_directory.mkdir(parents=True)
@@ -567,6 +800,7 @@ def run_locked(root, mode, group, seed, budget, rerun, commit, state):
         "seed": seed,
         "rerun": rerun,
         "previous_attempt": run_name(group, seed, rerun - 1) if rerun else None,
+        "repeat": repeat,
         "training_budget": budget,
         "environment": env_class.__name__,
         "environment_arguments": {"asteroid_count": e1.ASTEROID_COUNT},
@@ -656,7 +890,20 @@ def main(argv=None):
         action="store_true",
         help="register a trained run after a manifest error; never trains",
     )
+    parser.add_argument(
+        "--code-fix",
+        help="reason to repeat a run after a commit that fixed the code",
+    )
     arguments = parser.parse_args(argv)
+
+    if arguments.recover and arguments.code_fix is not None:
+        parser.error("--code-fix cannot be used with --recover")
+
+    extra = {}
+
+    if arguments.code_fix is not None:
+        extra["code_fix"] = arguments.code_fix
+
     root = Path(__file__).resolve().parents[1]
 
     action = recover if arguments.recover else run
@@ -667,6 +914,7 @@ def main(argv=None):
         arguments.seed,
         budget=arguments.budget,
         rerun=arguments.rerun,
+        **extra,
     )
     done = "Model registered:" if arguments.recover else "Model saved to:"
     print(done, path)

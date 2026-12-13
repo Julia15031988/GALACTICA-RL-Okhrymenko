@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -1829,3 +1830,854 @@ def test_run_lock_is_taken_before_the_manifest_lock(tmp_path, monkeypatch):
 
     # The check before training and the registration both use the manifest lock.
     assert free == [False, False]
+
+
+# V1-V9: a repeated run must not replace an attempt that can be recovered.
+
+FIRST = "v40/seed999"
+SECOND = "v40/seed999-rerun1"
+
+
+def fixed_head(_root):
+    """The clean state of a commit made after the one of the first attempt."""
+    return "def456", ""
+
+
+def tree(root):
+    """All files and directories, so that new empty directories are seen too."""
+    return sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
+
+
+def assert_rerun_refused(
+    root, monkeypatch, error, message, *, inject=None, rerun=1, **kwargs
+):
+    """run() refuses the repeated run, never trains and leaves everything as is."""
+    forbid_train(monkeypatch)
+    before = file_bytes(root), tree(root)
+    request = {"mode": "pilot", "group": "v40", "seed": 999, "state": clean}
+
+    with monkeypatch.context() as patch:
+        if inject is not None:
+            inject(patch)
+
+        with pytest.raises(error, match=message) as caught:
+            train_e1.run(root, **{**request, **kwargs}, rerun=rerun)
+
+    assert (file_bytes(root), tree(root)) == before
+
+    return caught.value
+
+
+def run_rerun(root, monkeypatch, rerun=1, **kwargs):
+    """Run an allowed repeated run with a fake train(); return its config.json."""
+    calls = install_train(monkeypatch)
+    before = file_bytes(root)
+    kwargs.setdefault("state", clean)
+
+    train_e1.run(root, "pilot", "v40", 999, rerun=rerun, **kwargs)
+
+    after = file_bytes(root)
+    _, logs = run_directories(root, f"seed999-rerun{rerun}")
+
+    assert len(calls) == 1
+    assert {name: after[name] for name in before if name != MANIFEST} == {
+        name: data for name, data in before.items() if name != MANIFEST
+    }
+
+    return read_json(logs / "config.json")
+
+
+def fail_attempt(monkeypatch, root, rerun=0, state=clean):
+    """Make an attempt whose training fails."""
+    with monkeypatch.context() as patch:
+        install_train(patch, error=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            train_e1.run(root, "pilot", "v40", 999, rerun=rerun, state=state)
+
+
+def fake_code_changes(monkeypatch, result=("src/x.py",)):
+    """Replace code_changes; `result` may be an exception to raise."""
+    calls = []
+
+    def code_changes(root, old, new):
+        calls.append((root, old, new))
+
+        if isinstance(result, BaseException):
+            raise result
+
+        return list(result)
+
+    monkeypatch.setattr(train_e1, "code_changes", code_changes)
+
+    return calls
+
+
+# V1, V2, V8: a recoverable attempt blocks the repeated run.
+
+
+def test_rerun_of_a_recoverable_run_is_refused(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+
+    assert_rerun_refused(tmp_path, monkeypatch, RuntimeError, "--recover")
+
+    models, logs = run_directories(tmp_path, "seed999-rerun1")
+    assert not models.exists()
+    assert not logs.exists()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(BUDGET, DOUBLED_BUDGET), (DOUBLED_BUDGET, BUDGET)],
+    ids=["base-then-doubled", "doubled-then-base"],
+)
+def test_other_final_budget_does_not_allow_a_rerun(
+    tmp_path, monkeypatch, first, second
+):
+    with monkeypatch.context() as patch:
+        install_learn(patch)
+        patch.setattr(train_e1, "register", broken_register)
+
+        with pytest.raises(OSError, match="disk full"):
+            train_e1.run(tmp_path, "final", "v40", 100, budget=first, state=clean)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        RuntimeError,
+        "can be recovered",
+        mode="final",
+        seed=100,
+        budget=second,
+    )
+
+
+def test_recoverable_run_at_an_old_commit_is_refused_without_code_fix(
+    tmp_path, monkeypatch
+):
+    make_recoverable(monkeypatch, tmp_path)
+    changes = fake_code_changes(monkeypatch)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        RuntimeError,
+        "Use --recover at commit abc123",
+        state=fixed_head,
+    )
+    assert changes == []
+
+
+def test_run_rejected_by_the_manifest_may_be_repeated(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    train_e1.register(
+        tmp_path / MANIFEST, "v42/seed999", entry(commit="def456", group="v42")
+    )
+
+    config = run_rerun(tmp_path, monkeypatch, state=fixed_head)
+
+    assert config["repeat"]["code_fix"] is None
+    assert list(config["repeat"]["not_recovered"]) == [FIRST]
+    assert "the manifest rejects it" in config["repeat"]["not_recovered"][FIRST]
+
+
+# V3: an attempt that never reached registration may be repeated.
+
+
+def test_rerun_after_failed_training_records_the_reason(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+
+    repeat = run_rerun(tmp_path, monkeypatch)["repeat"]
+
+    assert repeat["code_fix"] is None
+    assert list(repeat["not_recovered"]) == [FIRST]
+    assert "missing" in repeat["not_recovered"][FIRST]
+    assert repeat["not_recovered"][FIRST].endswith("run.json")
+
+
+def test_rerun_after_refused_provenance_records_the_reason(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+    refuse_after_commit_change(tmp_path)
+
+    repeat = run_rerun(tmp_path, monkeypatch)["repeat"]
+
+    assert repeat["code_fix"] is None
+    assert list(repeat["not_recovered"]) == [FIRST]
+    assert "stage='provenance'" in repeat["not_recovered"][FIRST]
+
+
+def test_rerun_without_failure_record_records_the_reason(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    _, logs = run_directories(tmp_path)
+    (logs / "failure.json").unlink()
+
+    repeat = run_rerun(tmp_path, monkeypatch)["repeat"]
+
+    assert repeat["code_fix"] is None
+    assert list(repeat["not_recovered"]) == [FIRST]
+    assert repeat["not_recovered"][FIRST].endswith("failure.json")
+
+
+def test_first_attempt_records_no_repeat_decision(tmp_path, monkeypatch):
+    install_train(monkeypatch)
+
+    train_e1.run(tmp_path, "pilot", "v40", 999, state=clean)
+
+    _, logs = run_directories(tmp_path)
+    assert read_json(logs / "config.json")["repeat"] is None
+
+
+# V4: confirmed damage allows the repeated run; recover() keeps its errors.
+
+
+def damage_json(name, content):
+    def damage(_models, logs):
+        (logs / name).write_bytes(content)
+
+    return damage
+
+
+def change_model_byte(models, _logs):
+    data = bytearray((models / "model.zip").read_bytes())
+    data[len(data) // 2] ^= 1
+    (models / "model.zip").write_bytes(bytes(data))
+
+
+def replace_model(models, logs, content):
+    """Replace the model and record its new SHA-256 in run.json."""
+    (models / "model.zip").write_bytes(content)
+    edit_json(logs / "run.json", sha256=hashlib.sha256(content).hexdigest())
+
+
+def break_zip(models, logs):
+    replace_model(models, logs, b"not a zip archive")
+
+
+def remove_zip_data(models, logs):
+    with zipfile.ZipFile(models / "model.zip", "w") as archive:
+        archive.writestr("other", "content")
+
+    replace_model(models, logs, (models / "model.zip").read_bytes())
+
+
+def remove_model(models, _logs):
+    (models / "model.zip").unlink()
+
+
+def mismatch_record(_models, logs):
+    edit_json(logs / "run.json", commit_at_end="def456")
+
+
+@pytest.mark.parametrize(
+    ("damage", "error", "reason"),
+    [
+        (damage_json("failure.json", b"{"), ValueError, "failure.json is damaged"),
+        (damage_json("config.json", b"{"), ValueError, "config.json is damaged"),
+        (damage_json("run.json", b"{"), ValueError, "run.json is damaged"),
+        (
+            damage_json("run.json", b"\xff\xfe\xff"),
+            ValueError,
+            "run.json is damaged",
+        ),
+        (damage_json("run.json", b"[]"), ValueError, "run.json is not a record"),
+        (change_model_byte, ValueError, "run.json has sha256"),
+        (break_zip, ValueError, "model.zip is damaged"),
+        (remove_zip_data, ValueError, "model.zip is damaged"),
+        (remove_model, FileNotFoundError, "missing .*model.zip"),
+        (mismatch_record, ValueError, "run.json has commit_at_end='def456'"),
+    ],
+    ids=[
+        "bad-failure-json",
+        "bad-config-json",
+        "bad-run-json",
+        "bad-utf8",
+        "not-a-record",
+        "changed-model-byte",
+        "broken-zip",
+        "zip-without-data",
+        "missing-model",
+        "record-mismatch",
+    ],
+)
+def test_confirmed_damage_allows_a_rerun(tmp_path, monkeypatch, damage, error, reason):
+    make_recoverable(monkeypatch, tmp_path)
+    damage(*run_directories(tmp_path))
+
+    assert_refused(tmp_path, error, reason)
+
+    repeat = run_rerun(tmp_path, monkeypatch)["repeat"]
+
+    assert repeat["code_fix"] is None
+    assert list(repeat["not_recovered"]) == [FIRST]
+    assert re.search(reason, repeat["not_recovered"][FIRST])
+
+
+# V5: an unknown state blocks the repeated run.
+
+ATTEMPT_FILES = ["model.zip", "config.json", "run.json", "failure.json"]
+
+
+def attempt_file(root, name):
+    models, logs = run_directories(root)
+
+    return (models if name == "model.zip" else logs) / name
+
+
+def fail_stat(patch, target, error):
+    """Make os.stat fail for one path only."""
+    original = os.stat
+
+    def stat_or_fail(path, *args, **kwargs):
+        if not isinstance(path, int) and os.fspath(path) == str(target):
+            raise error
+
+        return original(path, *args, **kwargs)
+
+    patch.setattr(os, "stat", stat_or_fail)
+
+
+def fail_read(patch, method, target, error, after=0):
+    """Make one Path read method fail for one path, after `after` good reads."""
+    original = getattr(Path, method)
+    reads = []
+
+    def read_or_fail(path, *args, **kwargs):
+        if path == target:
+            reads.append(path)
+
+            if len(reads) > after:
+                raise error
+
+        return original(path, *args, **kwargs)
+
+    patch.setattr(Path, method, read_or_fail)
+
+
+def access_denied():
+    return PermissionError(13, "Access is denied")
+
+
+def device_not_ready():
+    return OSError(22, "The device is not ready", None, 21)
+
+
+@pytest.mark.parametrize("make_error", [access_denied, device_not_ready])
+@pytest.mark.parametrize("name", [*ATTEMPT_FILES, "recovery.json"])
+def test_stat_error_blocks_the_rerun(tmp_path, monkeypatch, name, make_error):
+    make_recoverable(monkeypatch, tmp_path)
+    target = attempt_file(tmp_path, name)
+    error = make_error()
+
+    raised = assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        OSError,
+        None,
+        inject=lambda patch: fail_stat(patch, target, error),
+    )
+
+    assert raised is error
+
+
+@pytest.mark.parametrize("make_error", [access_denied, device_not_ready])
+@pytest.mark.parametrize("name", ATTEMPT_FILES)
+def test_read_error_blocks_the_rerun(tmp_path, monkeypatch, name, make_error):
+    make_recoverable(monkeypatch, tmp_path)
+    target = attempt_file(tmp_path, name)
+    error = make_error()
+
+    raised = assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        OSError,
+        None,
+        inject=lambda patch: fail_read(patch, "read_bytes", target, error),
+    )
+
+    assert raised is error
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(13, "Access is denied"),
+        RuntimeError("unexpected"),
+        TypeError("unexpected"),
+    ],
+    ids=["permission-error", "runtime-error", "type-error"],
+)
+def test_error_while_opening_the_model_blocks_the_rerun(tmp_path, monkeypatch, error):
+    make_recoverable(monkeypatch, tmp_path)
+
+    def failing(_path):
+        raise error
+
+    raised = assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        type(error),
+        None,
+        inject=lambda patch: patch.setattr(train_e1, "saved_data", failing),
+    )
+
+    assert raised is error
+
+
+@pytest.mark.parametrize("name", [*ATTEMPT_FILES, "recovery.json"])
+def test_non_regular_file_blocks_the_rerun(tmp_path, monkeypatch, name):
+    make_recoverable(monkeypatch, tmp_path)
+    target = attempt_file(tmp_path, name)
+    target.unlink(missing_ok=True)
+    target.mkdir()
+
+    assert_rerun_refused(tmp_path, monkeypatch, OSError, "Not a regular file")
+
+
+def test_recovery_record_without_manifest_entry_blocks_the_rerun(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    attempt_file(tmp_path, "recovery.json").write_text("{}", "utf-8")
+
+    assert_rerun_refused(
+        tmp_path, monkeypatch, FileExistsError, "recovery.json but no manifest entry"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("mode", "final"), ("group", "v42"), ("seed", 998), ("rerun", 1)],
+)
+def test_config_of_another_run_blocks_the_rerun(tmp_path, monkeypatch, field, value):
+    make_recoverable(monkeypatch, tmp_path)
+    edit_json(attempt_file(tmp_path, "config.json"), **{field: value})
+
+    raised = assert_rerun_refused(
+        tmp_path, monkeypatch, ValueError, f"config.json has {field}="
+    )
+
+    assert type(raised) is ValueError
+
+
+@pytest.mark.parametrize("after", [0, 1], ids=["first-read", "repeat-check"])
+def test_unreadable_manifest_blocks_the_rerun(tmp_path, monkeypatch, after):
+    make_recoverable(monkeypatch, tmp_path)
+    (tmp_path / MANIFEST).write_text("{}", "utf-8")
+    error = access_denied()
+
+    raised = assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        PermissionError,
+        None,
+        inject=lambda patch: fail_read(
+            patch, "read_text", tmp_path / MANIFEST, error, after=after
+        ),
+    )
+
+    assert raised is error
+
+
+def test_damaged_manifest_blocks_the_rerun(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    (tmp_path / MANIFEST).write_text("{", "utf-8")
+
+    assert_rerun_refused(tmp_path, monkeypatch, json.JSONDecodeError, None)
+
+
+def test_only_a_missing_manifest_is_empty(tmp_path):
+    assert train_e1.read_manifest(tmp_path / "missing.json") == {}
+
+    # Windows reports reading a directory as a permission error.
+    with pytest.raises(PermissionError):
+        train_e1.read_manifest(tmp_path)
+
+
+# V6: an empty or skipped number cannot hide an older attempt.
+
+
+@pytest.mark.parametrize("location", [0, 1], ids=["models", "results"])
+def test_empty_rerun_directory_does_not_hide_a_recoverable_run(
+    tmp_path, monkeypatch, location
+):
+    make_recoverable(monkeypatch, tmp_path)
+    run_directories(tmp_path, "seed999-rerun1")[location].mkdir(parents=True)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        RuntimeError,
+        "v40/seed999 can be recovered",
+        rerun=2,
+    )
+
+
+def test_gap_in_rerun_numbers_is_refused(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        FileNotFoundError,
+        "No earlier attempt exists for rerun 2",
+        rerun=2,
+    )
+
+
+def test_empty_rerun_directory_keeps_both_reasons(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+    run_directories(tmp_path, "seed999-rerun1")[1].mkdir(parents=True)
+
+    repeat = run_rerun(tmp_path, monkeypatch, rerun=2)["repeat"]
+
+    assert set(repeat["not_recovered"]) == {FIRST, SECOND}
+
+
+def test_rerun_after_a_failed_rerun_is_allowed(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+    fail_attempt(monkeypatch, tmp_path, rerun=1)
+
+    config = run_rerun(tmp_path, monkeypatch, rerun=2)
+
+    assert config["previous_attempt"] == SECOND
+    assert config["repeat"]["code_fix"] is None
+    # The check stops at the latest started attempt.
+    assert list(config["repeat"]["not_recovered"]) == [SECOND]
+
+
+# V7: --code-fix.
+
+
+@pytest.mark.parametrize("recoverable", [False, True], ids=["failed", "recoverable"])
+def test_code_fix_allows_a_rerun_and_is_recorded(tmp_path, monkeypatch, recoverable):
+    if recoverable:
+        make_recoverable(monkeypatch, tmp_path)
+    else:
+        fail_attempt(monkeypatch, tmp_path)
+
+    files = ("experiments/y.py", "src/x.py")
+    changes = fake_code_changes(monkeypatch, files)
+
+    config = run_rerun(
+        tmp_path, monkeypatch, state=fixed_head, code_fix="  Fixed the reward.  "
+    )
+
+    assert changes == [(tmp_path, "abc123", "def456")]
+    assert config["commit"] == "def456"
+    assert config["repeat"]["code_fix"] == {
+        "reason": "Fixed the reward.",
+        "previous_attempt": FIRST,
+        "previous_commit": "abc123",
+        "new_commit": "def456",
+        "changed_files": list(files),
+    }
+    assert list(config["repeat"]["not_recovered"]) == [FIRST]
+
+    if recoverable:
+        assert config["repeat"]["not_recovered"][FIRST] == (
+            "repeated because of a code fix"
+        )
+
+
+@pytest.mark.parametrize(
+    ("reason", "rerun"),
+    [("", 1), ("   \n\t", 1), ("Fixed the reward.", 0)],
+    ids=["empty", "blank", "first-attempt"],
+)
+def test_code_fix_needs_a_reason_and_a_rerun(tmp_path, monkeypatch, reason, rerun):
+    fail_attempt(monkeypatch, tmp_path)
+    changes = fake_code_changes(monkeypatch)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        ValueError,
+        "needs a rerun and a non-empty reason",
+        rerun=rerun,
+        state=fixed_head,
+        code_fix=reason,
+    )
+    assert changes == []
+
+
+def test_code_fix_at_the_same_head_is_refused(tmp_path, monkeypatch):
+    make_recoverable(monkeypatch, tmp_path)
+    changes = fake_code_changes(monkeypatch)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        ValueError,
+        "HEAD that differs",
+        code_fix="Fixed the reward.",
+    )
+    assert changes == []
+
+
+def test_code_fix_without_a_code_change_is_refused(tmp_path, monkeypatch):
+    """code_changes returns nothing for documentation and other histories."""
+    make_recoverable(monkeypatch, tmp_path)
+    changes = fake_code_changes(monkeypatch, ())
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        ValueError,
+        "changes Python code",
+        state=fixed_head,
+        code_fix="Fixed the reward.",
+    )
+    assert changes == [(tmp_path, "abc123", "def456")]
+
+
+def test_git_error_blocks_a_code_fix(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+    error = subprocess.CalledProcessError(128, ["git", "merge-base"])
+    fake_code_changes(monkeypatch, error)
+
+    raised = assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        subprocess.CalledProcessError,
+        None,
+        state=fixed_head,
+        code_fix="Fixed the reward.",
+    )
+
+    assert raised is error
+
+
+def test_code_fix_without_a_started_run_is_refused(tmp_path, monkeypatch):
+    run_directories(tmp_path)[1].mkdir(parents=True)
+    # run() creates this directory before the check.
+    (tmp_path / "models" / "e1").mkdir(parents=True)
+    changes = fake_code_changes(monkeypatch)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        ValueError,
+        "no earlier run was started",
+        state=fixed_head,
+        code_fix="Fixed the reward.",
+    )
+    assert changes == []
+
+
+def test_code_fix_keeps_the_common_commit_rule(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+    train_e1.register(tmp_path / MANIFEST, "v42/seed999", entry(group="v42"))
+    changes = fake_code_changes(monkeypatch)
+
+    assert_rerun_refused(
+        tmp_path,
+        monkeypatch,
+        RuntimeError,
+        "v42/seed999 was trained at commit abc123",
+        state=fixed_head,
+        code_fix="Fixed the reward.",
+    )
+    assert changes == []
+
+
+def record_actions(monkeypatch):
+    """Replace recover() and run(): main() uses the real repository root."""
+    calls = []
+
+    def recorder(name):
+        def action(*args, **kwargs):
+            calls.append((name, args, kwargs))
+
+            return Path("model.zip")
+
+        return action
+
+    monkeypatch.setattr(train_e1, "recover", recorder("recover"))
+    monkeypatch.setattr(train_e1, "run", recorder("run"))
+
+    return calls
+
+
+def test_main_passes_the_code_fix_reason_to_run(monkeypatch):
+    calls = record_actions(monkeypatch)
+
+    train_e1.main(
+        [
+            "pilot",
+            "--group",
+            "v40",
+            "--seed",
+            "999",
+            "--rerun",
+            "1",
+            "--code-fix",
+            "Fixed the reward.",
+        ]
+    )
+
+    root = Path(train_e1.__file__).resolve().parents[1]
+    assert calls == [
+        (
+            "run",
+            (root, "pilot", "v40", 999),
+            {"budget": None, "rerun": 1, "code_fix": "Fixed the reward."},
+        )
+    ]
+
+
+@pytest.mark.parametrize("reason", ["Fixed the reward.", ""], ids=["reason", "empty"])
+def test_main_refuses_code_fix_with_recover(monkeypatch, capsys, reason):
+    calls = record_actions(monkeypatch)
+    arguments = ["pilot", "--group", "v40", "--seed", "999", "--recover"]
+
+    with pytest.raises(SystemExit) as caught:
+        train_e1.main([*arguments, "--code-fix", reason])
+
+    assert caught.value.code == 2
+    assert "--code-fix cannot be used with --recover" in capsys.readouterr().err
+    assert calls == []
+
+
+# V7: code_changes against a real temporary Git repository.
+
+
+def git(repository, *arguments):
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            *arguments,
+        ],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+
+
+def commit_files(repository, *names):
+    """Write new content to the files, commit them and return the hash."""
+    for name in names:
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        with path.open("a", encoding="utf-8") as file:
+            file.write("change\n")
+
+    git(repository, "add", "--all")
+    git(repository, "commit", "--message", "change")
+
+    return git(repository, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repository(tmp_path):
+    path = tmp_path / "repository"
+    path.mkdir()
+    git(path, "init")
+    commit_files(path, "src/package/a.py", "experiments/b.py")
+
+    return path
+
+
+def test_code_changes_lists_python_files_of_code_directories(repository):
+    old = git(repository, "rev-parse", "HEAD")
+    commit_files(repository, "src/package/a.py", "docs/notes.md")
+    new = commit_files(repository, "experiments/b.py", "tests/test_c.py", "d.py")
+
+    assert train_e1.code_changes(repository, old, new) == [
+        "experiments/b.py",
+        "src/package/a.py",
+    ]
+
+
+def test_code_changes_ignores_other_files(repository):
+    old = git(repository, "rev-parse", "HEAD")
+    new = commit_files(
+        repository,
+        "docs/notes.md",
+        "docs/example.py",
+        "tests/test_c.py",
+        "src/readme.md",
+        "experiments/config.json",
+    )
+
+    assert train_e1.code_changes(repository, old, new) == []
+    assert train_e1.code_changes(repository, new, new) == []
+
+
+def test_code_changes_refuses_a_commit_that_is_not_a_descendant(repository):
+    base = git(repository, "rev-parse", "HEAD")
+    first = commit_files(repository, "src/package/a.py")
+    git(repository, "checkout", "-b", "other", base)
+    second = commit_files(repository, "experiments/b.py")
+
+    # An earlier commit and a diverged branch.
+    assert train_e1.code_changes(repository, first, base) == []
+    assert train_e1.code_changes(repository, first, second) == []
+
+
+def test_code_changes_raises_for_an_unknown_commit(repository):
+    head = git(repository, "rev-parse", "HEAD")
+
+    with pytest.raises(subprocess.CalledProcessError):
+        train_e1.code_changes(repository, "0" * 40, head)
+
+
+# V9: the check only reads and runs under the run lock, before anything is made.
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["recoverable", "damaged"])
+def test_check_recoverable_writes_nothing(tmp_path, monkeypatch, damaged):
+    make_recoverable(monkeypatch, tmp_path)
+    models = tmp_path / "models" / "e1"
+    logs = tmp_path / "results" / "e1" / "training"
+
+    if damaged:
+        change_model_byte(*run_directories(tmp_path))
+
+    before = file_bytes(tmp_path), tree(tmp_path)
+    arguments = (models, logs, "pilot", "v40", 999, 0)
+
+    if damaged:
+        with pytest.raises(train_e1.NotRecoverable, match="sha256"):
+            train_e1.check_recoverable(*arguments)
+    else:
+        found, failure = train_e1.check_recoverable(*arguments)
+        digest = hashlib.sha256((models / FIRST / "model.zip").read_bytes())
+
+        assert found == {
+            "path": f"{FIRST}/model.zip",
+            "sha256": digest.hexdigest(),
+            "num_timesteps": BUDGET,
+            "commit": "abc123",
+        }
+        assert failure["stage"] == "registration"
+
+    assert (file_bytes(tmp_path), tree(tmp_path)) == before
+
+
+def test_rerun_check_holds_the_lock_and_precedes_the_directories(tmp_path, monkeypatch):
+    fail_attempt(monkeypatch, tmp_path)
+    original = train_e1.check_recoverable
+    later = run_directories(tmp_path, "seed999-rerun1")
+    observed = []
+
+    def observe(*args, **kwargs):
+        observed.append(
+            (lock_is_free(tmp_path), [directory.exists() for directory in later])
+        )
+
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(train_e1, "check_recoverable", observe)
+
+    run_rerun(tmp_path, monkeypatch)
+
+    assert observed == [(False, [False, False])]
