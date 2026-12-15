@@ -8,13 +8,18 @@ are not.
 |---|---|---|---|
 | 3 | intervals for secondary metrics (section 7) | policy standard deviation is only in `config.json`, without an interval | final evaluation |
 | 4 | all 10 values are plotted (section 7) | no plot is produced | experiment record |
-| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | done by hand | pilot |
+| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | checksums verified by hand before and after the pilot (2026-12-15); tracked copies of the pilot configs, manifest and per-model table are not made yet | experiment record |
 
 ## Also open
 
-- The training script is `experiments/train_e1.py`. No training has been run.
+- The training script is `experiments/train_e1.py`. The pilot was trained and
+  evaluated on 2026-12-15 (record: [2026-12-15-e1-pilot.md](2026-12-15-e1-pilot.md)).
+  No main run exists.
 - A repeated run uses the directory `seed<seed>-rerun<k>`.
-- Backup locations are not chosen (protocol section 10).
+- Local backups exist in `E:\GALACTICA_BACKUP\` (three, 2026-12-15), but `E:` is a
+  partition of the same SSD. The independent backup of protocol section 10 is **not
+  fulfilled**; the deviation is approved for the pilot only (protocol section 12) and
+  the independent copy must exist before the final series.
 
 ## Registration recovery
 
@@ -23,14 +28,16 @@ whose registration failed (`failure.json` has stage `registration`). It does not
 repeat the training.
 
 - Tests R1-R11 pass. They replace `PPO.learn` with a mock.
-- Not yet verified on a real training run.
+- The normal registration worked in both real pilot runs; the recovery path itself
+  was not exercised on a real run.
 - It needs the training commit and a clean working tree.
 
 ## Training run lock
 
 `run()` and `recover()` hold a Windows named mutex per group and seed, whatever
 the rerun number. It works on one computer only; other platforms are refused.
-Not yet verified on a real training run.
+Both real pilot trainings held it without error; contention between two real
+runs was not exercised.
 
 ## Recoverable run protection
 
@@ -40,7 +47,8 @@ run").
 
 - `tests/test_e1_training.py` has 204 passing tests (2026-12-13, checkpoint
   tests excluded). Access errors are simulated, and a full `run()` with a real
-  Git repository is not tested. Not yet verified on a real training run.
+  Git repository is not tested. The repeat and code-fix paths were not exercised
+  on a real run.
 - Not enforced by the script: the written justification of a code fix, rejection
   of cosmetic changes, and stopping a series after a defect.
 - No procedure exists for continuing a stopped series; it needs a separate
@@ -51,7 +59,9 @@ run").
 ## Final budget validation
 
 Implemented in `src/galactica/evaluation/e1_budget.py`; rules in protocol
-sections 4 and 9. Not yet verified on real pilot results.
+sections 4 and 9. Verified on the real pilot results (2026-12-15): both groups
+passed, the approval record for 501 760 steps was created and checked with the
+gate.
 
 - `final`: `train_e1.py` (`run`, `recover`, `--rerun`) and `evaluate_e1.py` check
   the committed approval record before the run lock and before any file is
@@ -71,7 +81,18 @@ sections 4 and 9. Not yet verified on real pilot results.
 - Not enforced: the order of events for traces made without the gate (by
   `--recover` of a repeated pilot or by older code), renamed evaluation
   directories, and a consistent forgery of all pilot files.
-- The approval record does not exist yet. It cannot be created before the pilot.
+- The approval record `docs/experiments/e1-data/e1-final-budget.json` exists and is
+  committed. It must stay unchanged; the main series uses 501 760 steps per model.
 - Tests: `tests/test_e1_budget.py`. The training and evaluation tests open the
   gates by an autouse fixture, and every test file that can reach training forbids
   `PPO.learn` by an autouse fixture.
+
+## Before the main series
+
+- Independent backup of `models/e1/` and `results/e1/` on another physical device or
+  external storage, in a new dated directory, with a SHA-256 check (protocol section 10).
+- Items 3 and 4 of the table above (secondary-metric intervals, plot of all values)
+  are needed before the final evaluation and the experiment record.
+- Separate permission for the main runs (20 models, training seeds 100-109, 501 760
+  steps each). All of them must run at one commit with a clean tree.
+- Pilot models and results stay excluded from the analysis.
