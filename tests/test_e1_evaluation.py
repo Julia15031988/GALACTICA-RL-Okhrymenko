@@ -16,8 +16,22 @@ from galactica.environment.asteroid import AsteroidState
 from galactica.environment.space_env_v4 import SpaceEnvV4
 from galactica.environment.space_env_v42 import SpaceEnvV42
 from galactica.environment.spaceship import SpaceshipState
+from galactica.evaluation import e1_budget
 from galactica.evaluation import e1_evaluation as e1
 from galactica.evaluation import e1_statistics as stats
+
+
+@pytest.fixture(autouse=True)
+def forbid_training_and_open_gates(monkeypatch):
+    """No training can happen here; the budget gates have their own tests."""
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("PPO.learn was reached.")
+
+    monkeypatch.setattr(PPO, "learn", forbidden)
+    monkeypatch.setattr(e1_budget, "require_failed_pilot", lambda *_args: None)
+    monkeypatch.setattr(e1_budget, "require_approved_budget", lambda *_args: None)
+
 
 DIFFERENCES = [12.0, 15.5, 9.0, 21.0, 11.0, 14.0, -2.0, 18.0, 13.5, 16.0]
 
@@ -212,7 +226,16 @@ def test_run_saves_results_and_refuses_to_overwrite(tmp_path):
 
     # Two models in two conditions, plus two reference policies.
     assert len(rows) == 6
-    assert json.loads((output / "config.json").read_text())["commit"] == "abc123"
+    config = json.loads((output / "config.json").read_text())
+    manifest_path = tmp_path / "models" / "e1" / "manifest-pilot.json"
+    manifest = json.loads(manifest_path.read_text())
+
+    assert config["commit"] == "abc123"
+    assert config["manifest_sha256"] == e1.sha256(manifest_path)
+    assert config["models"] == {
+        key: {"path": entry["path"], "sha256": entry["sha256"]}
+        for key, entry in manifest.items()
+    }
     assert not (output / "decision.json").exists()
 
     with pytest.raises(FileExistsError):

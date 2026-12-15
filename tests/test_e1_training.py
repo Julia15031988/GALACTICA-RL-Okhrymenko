@@ -29,6 +29,7 @@ from stable_baselines3.common.policies import ActorCriticPolicy
 from experiments import train_e1
 from galactica.environment.space_env_v4 import SpaceEnvV4
 from galactica.environment.space_env_v42 import SpaceEnvV42
+from galactica.evaluation import e1_budget
 from galactica.evaluation import e1_evaluation as e1
 
 BUDGET = 501_760
@@ -63,8 +64,19 @@ def forbid_training(monkeypatch):
     monkeypatch.setattr(PPO, "learn", forbidden)
 
 
+@pytest.fixture(autouse=True)
+def open_budget_gates(monkeypatch):
+    """The gates have their own tests (test_e1_budget.py); here they let runs pass."""
+    monkeypatch.setattr(e1_budget, "require_approved_budget", lambda *_args: None)
+    monkeypatch.setattr(e1_budget, "require_failed_pilot", lambda *_args: None)
+
+
 def clean(_root):
     return "abc123", ""
+
+
+def approve_any(_root, _budget):
+    """Stands in for the final budget gate in tests that do not test it."""
 
 
 def install_learn(monkeypatch, body=None, trained=None):
@@ -1939,8 +1951,17 @@ def test_other_final_budget_does_not_allow_a_rerun(
         patch.setattr(train_e1, "register", broken_register)
 
         with pytest.raises(OSError, match="disk full"):
-            train_e1.run(tmp_path, "final", "v40", 100, budget=first, state=clean)
+            train_e1.run(
+                tmp_path,
+                "final",
+                "v40",
+                100,
+                budget=first,
+                state=clean,
+                approval=approve_any,
+            )
 
+    # The approval gate has its own tests; here it is not what is being tested.
     assert_rerun_refused(
         tmp_path,
         monkeypatch,
@@ -1949,6 +1970,7 @@ def test_other_final_budget_does_not_allow_a_rerun(
         mode="final",
         seed=100,
         budget=second,
+        approval=approve_any,
     )
 
 

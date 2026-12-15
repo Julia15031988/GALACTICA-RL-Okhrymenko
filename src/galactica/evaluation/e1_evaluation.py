@@ -400,6 +400,29 @@ def collect_models(root, mode, budget=None):
     return entries
 
 
+def model_identity(root, mode):
+    """
+    Hash of the manifest and path and SHA-256 of every model of a mode.
+
+    Called right after collect_models, which has checked each model against its
+    entry, and before the first episode.
+    """
+    if mode == "reproduce":
+        return {}
+
+    manifest_path = root / "models" / "e1" / f"manifest-{mode}.json"
+    manifest = json.loads(manifest_path.read_text("utf-8"))
+    keys = [f"{group}/seed{seed}" for group in GROUPS for seed in MODES[mode][0]]
+
+    return {
+        "manifest_sha256": sha256(manifest_path),
+        "models": {
+            key: {"path": manifest[key]["path"], "sha256": manifest[key]["sha256"]}
+            for key in keys
+        },
+    }
+
+
 def git_state(root):
     def git(*arguments):
         return subprocess.run(
@@ -416,11 +439,15 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def run(root, mode, *, budget=None, scenario_seeds=None, state=git_state):
+def run(
+    root, mode, *, budget=None, scenario_seeds=None, state=git_state, approval=None
+):
     """
     Evaluate every model of a mode and save the raw and aggregated results.
 
-    `scenario_seeds` and `state` exist for tests only.
+    The final mode needs the budget approved from the pilot results and the
+    pilot-repeat mode a pilot that did not pass.
+    `scenario_seeds`, `state` and `approval` exist for tests only.
     """
     root = Path(root)
     budget = required_budget(mode, budget)
@@ -429,12 +456,19 @@ def run(root, mode, *, budget=None, scenario_seeds=None, state=git_state):
     if changes:
         raise RuntimeError("Working tree is not clean:\n" + changes)
 
+    # e1_budget imports this module, so it is imported here.
+    from galactica.evaluation import e1_budget
+
+    if mode in e1_budget.GATED_MODES:
+        (approval or e1_budget.gate_for(mode))(root, budget)
+
     output = root / "results" / "e1" / "evaluation" / mode
 
     if output.exists():
         raise FileExistsError(f"Results already exist: {output}")
 
     models = collect_models(root, mode, budget)
+    identity = model_identity(root, mode)
     seeds = MODES[mode][1] if scenario_seeds is None else scenario_seeds
     jobs = []
 
@@ -469,6 +503,7 @@ def run(root, mode, *, budget=None, scenario_seeds=None, state=git_state):
         "mode": mode,
         "training_budget": budget,
         "commit": commit,
+        **identity,
         "scenario_seeds": [min(seeds), max(seeds), len(seeds)],
         "python": platform.python_version(),
         "libraries": {

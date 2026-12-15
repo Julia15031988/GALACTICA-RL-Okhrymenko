@@ -28,6 +28,12 @@ whatever the rerun number, so two of them cannot work on one seed at a time.
 Windows removes it when its processes end, so there is no stale lock to delete.
 It works on one computer only. Other platforms are refused.
 
+Final budget: run() and recover() of the final mode need the budget approved from
+the pilot results (e1_budget.py). Without a matching, committed approval record
+nothing is trained or registered. run() of the pilot-repeat mode needs valid
+evidence that the pilot did not pass. A technical failure never doubles the
+budget and never allows a repeated pilot: the series stops (protocol section 9).
+
 Repeating a run: `--rerun` is refused while an earlier attempt can be
 recovered, and whenever that cannot be determined, for example because a file
 cannot be read. `--code-fix` with a reason allows it after a commit that
@@ -61,6 +67,7 @@ from stable_baselines3.common.callbacks import CheckpointCallback
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.monitor import Monitor
 
+from galactica.evaluation import e1_budget
 from galactica.evaluation import e1_evaluation as e1
 
 # Modes, seeds, groups and budgets are shared with the evaluation.
@@ -581,12 +588,23 @@ def check_repeat(root, mode, group, seed, rerun, commit, code_fix):
     return {"not_recovered": reasons, "code_fix": fix}
 
 
-def recover(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state):
+def recover(
+    root,
+    mode,
+    group,
+    seed,
+    *,
+    budget=None,
+    rerun=0,
+    state=e1.git_state,
+    approval=None,
+):
     """
     Register a finished run whose registration failed. Never trains.
 
-    The current commit must be the one the model was trained at. `state` exists
-    for tests only.
+    The current commit must be the one the model was trained at. For the final
+    mode the budget must be the approved one. `state` and `approval` exist for
+    tests only.
     """
     root = Path(root)
 
@@ -607,6 +625,9 @@ def recover(root, mode, group, seed, *, budget=None, rerun=0, state=e1.git_state
 
     if changes:
         raise RuntimeError("Working tree is not clean:\n" + changes)
+
+    if mode == "final":
+        (approval or e1_budget.require_approved_budget)(root, budget)
 
     with run_lock(root, group, seed):
         return recover_locked(root, mode, group, seed, budget, rerun, commit)
@@ -719,11 +740,15 @@ def run(
     rerun=0,
     code_fix=None,
     state=e1.git_state,
+    approval=None,
 ):
     """
     Train one run of a mode and register its model.
 
-    `state` exists for tests only.
+    The final mode needs the budget approved from the pilot results and the
+    pilot-repeat mode needs a pilot that did not pass
+    (galactica.evaluation.e1_budget). `state` and `approval` exist for tests
+    only.
     """
     root = Path(root)
 
@@ -749,6 +774,9 @@ def run(
 
     if changes:
         raise RuntimeError("Working tree is not clean:\n" + changes)
+
+    if mode in e1_budget.GATED_MODES:
+        (approval or e1_budget.gate_for(mode))(root, budget)
 
     with run_lock(root, group, seed):
         return run_locked(
