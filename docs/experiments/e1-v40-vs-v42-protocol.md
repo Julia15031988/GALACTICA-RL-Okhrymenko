@@ -472,3 +472,17 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   procedure for a technical failure or a defective evaluation (sections 4 and 9).
   No pilot evidence involved. Hypothesis, groups, hyperparameters, seeds,
   budgets, metrics, statistics and decision rules are unchanged.
+- **2026-12-15, before any training.** Deviation from section 10 ("Backup
+  outside Git"), approved by the project owner **for the pilot stage only**. The
+  pilot starts with one verified local copy,
+  `E:\GALACTICA_BACKUP\2026-12-15_pre-pilot` (59 files of `models/`, `results/`
+  and `docs/`, SHA-256 of every file checked after copying; created before any
+  E1 model existed). `E:` and `C:` are two partitions of the same physical SSD,
+  so this copy does not protect against a failure of the disk, theft or loss of
+  the computer. The requirement of two copies, at least one on a different
+  physical device or external storage, is **not fulfilled**. The owner accepts
+  the risk of losing the pilot data for this stage. The independent backup is to
+  be made before the final series; backups after the pilot training and after
+  the pilot evaluation are still to be made in new dated directories. No pilot
+  evidence involved. Hypothesis, groups, hyperparameters, seeds, budgets,
+  metrics, statistics and decision rules are unchanged.
