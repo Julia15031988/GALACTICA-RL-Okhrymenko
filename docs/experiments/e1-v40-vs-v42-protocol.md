@@ -486,3 +486,17 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   the pilot evaluation are still to be made in new dated directories. No pilot
   evidence involved. Hypothesis, groups, hyperparameters, seeds, budgets,
   metrics, statistics and decision rules are unchanged.
+- **2026-12-16, before any main run.** Deviation from section 10 ("Backup outside
+  Git"), approved by the project owner **for the main series of E1** (training of
+  the 20 models), in the same form as the pilot deviation of 2026-12-15. All
+  backups of GALACTICA-RL are kept locally in `E:\GALACTICA_BACKUP\`, each in its own
+  subdirectory named with the date and time, never overwriting an earlier copy, with
+  SHA-256 checked after copying. No cloud storage (OneDrive) is used. `E:` and `C:`
+  are two partitions of the same physical SSD, so these copies do not protect
+  against a failure of the disk, theft or loss of the computer. The requirement of
+  two copies, at least one on a different physical device or external storage, is
+  **not fulfilled**, and the owner accepts the risk of losing the data of the main
+  series. This record covers the main series only; a deviation for the final
+  evaluation or the analysis, if wanted, needs its own decision. No pilot evidence
+  involved. Hypothesis, groups, hyperparameters, seeds, budgets, metrics,
+  statistics and decision rules are unchanged.
