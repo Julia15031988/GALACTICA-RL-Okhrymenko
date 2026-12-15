@@ -77,6 +77,26 @@ The pilot checks the pipeline, run time and whether the basic task is learned.
   rollouts (1 003 520 steps) and the pilot is repeated once with seed 998. If
   it still fails, the experiment stops and the protocol is revised.
 
+**How the budget rule is applied (amendment of 2026-12-15, section 12).** The
+rule above is unchanged; this fixes how it is read and enforced:
+
+- The pilot has one model per group, so "mean success in clear scenarios" is
+  `success_clear` of that model in the **intact** condition (not ablated),
+  taken from the pilot evaluation. Each group is checked separately; the groups
+  are never pooled or compared.
+- 80.0% passes; "below 80%" fails. A pilot passes only if both groups pass: the
+  budget is then 501 760.
+- If at least one group fails, the repeated pilot (seed 998, 1 003 520 steps,
+  the same evaluation seeds) is required and is judged by the same rule in both
+  groups. If both pass, the budget is 1 003 520. If it fails, the experiment
+  stops.
+- The repeated pilot may be trained and evaluated only after a complete, valid
+  pilot evaluation that did not pass. A technical failure is not a pilot that
+  did not pass: it never doubles the budget and never allows the repeat.
+- No minimum number of clear scenarios is added. Zero clear scenarios, missing,
+  invalid or contradictory data block the decision.
+- The decision is enforced by code (section 9, "Final budget validation").
+
 **May not change because of pilot results:** hypothesis, groups, environment
 code, reward, hyperparameters, main seeds, metrics, ablation, statistical
 method and decision thresholds. The difference between the two pilot models is
@@ -325,6 +345,49 @@ Training and recovery of one group and seed hold the same Windows named mutex
 for their whole duration, so they cannot run at the same time. The system
 releases it if the process dies. Other platforms are refused.
 
+### Final budget validation
+
+The budget of the final series is not chosen. `src/galactica/evaluation/e1_budget.py`
+derives it from the pilot evaluation (section 4) and checks it:
+
+- `train_e1.py` (`run`, `recover`, so also `--rerun`) and `evaluate_e1.py` refuse
+  the `final` mode unless `docs/experiments/e1-data/e1-final-budget.json` exists
+  and equals the record recomputed from disk, and `--budget` equals its budget.
+  The check runs before the run lock and before anything is written.
+- The record is created by `experiments/propose_e1_budget.py` (never overwrites),
+  reviewed and **committed by the project owner after the pilot evaluation and
+  before the first main run**. The clean-tree rule guarantees that it is
+  committed. Editing the record cannot change the budget: it is recomputed.
+- The record binds the decision to SHA-256 values: the pilot manifest, the model
+  of each group, and `config.json`, `episodes.csv`, `per_model.csv` of the
+  evaluation. The evaluation writes the manifest hash and the path and SHA-256 of
+  every model it loaded into its own `config.json`; the check requires them to
+  equal the registered models. Success counts are recomputed from `episodes.csv`
+  and must equal `per_model.csv`.
+- Everything must be consistent: both groups present, training seed 999 (998),
+  budget of the manifest and of the saved model, evaluation seeds exactly
+  70000-70499 without repeats, 500 episodes per model, no clear-scenario count
+  of zero. Traces of a repeated pilot (manifest, models, logs, evaluation, seed
+  998) while the pilot passed block the final series.
+- `train_e1.py pilot-repeat` and `evaluate_e1.py pilot-repeat` are refused unless
+  the pilot evidence is valid and the pilot did not pass. Recovery of a trained
+  repeat is not gated.
+
+#### Technical failure or defective pilot evaluation
+
+If a pilot or repeated-pilot run or evaluation fails technically, or the
+evaluation is found to be defective (for example a script defect, or a run that
+stopped midway), the series is **stopped**:
+
+1. nothing is deleted, renamed or overwritten; all models, logs, evaluation
+   directories and records are kept;
+2. no final run is started and no budget is approved;
+3. the project owner decides separately how to continue, and the decision is
+   recorded in section 12 before any further run.
+
+There is no automatic repetition of an evaluation. An evaluation directory that
+already exists blocks a new evaluation of that mode by design.
+
 ### Limits of recovery
 
 - It detects mistakes and corruption, not a consistent forgery of all records.
@@ -401,3 +464,11 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   series after a defect, and the run lock (sections 3, 9 and 10). No pilot
   evidence involved. Hypothesis, groups, hyperparameters, seeds, budget,
   metrics, statistics and decision rules are unchanged.
+- **2026-12-15, before any training.** Approved by the project owner: how the
+  budget rule of section 4 is read and enforced (intact condition, one model per
+  group, 80.0% passes, no minimum of clear scenarios, a repeated pilot only after
+  a valid pilot that did not pass, a technical failure never doubles the
+  budget), the final budget validation with its approval record and the
+  procedure for a technical failure or a defective evaluation (sections 4 and 9).
+  No pilot evidence involved. Hypothesis, groups, hyperparameters, seeds,
+  budgets, metrics, statistics and decision rules are unchanged.

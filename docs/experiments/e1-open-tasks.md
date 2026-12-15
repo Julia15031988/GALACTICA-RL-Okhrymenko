@@ -48,8 +48,30 @@ run").
 - Accepted limitation: a `rerun<k+1>` directory without `config.json` blocks
   recovery of attempt `k`.
 
-## Training script: known gaps
+## Final budget validation
 
-| Gap | Current behavior | Needed before |
-|---|---|---|
-| Approved `final` budget | `--budget` is not checked against the pilot outcome; the first registered run fixes it | first main run |
+Implemented in `src/galactica/evaluation/e1_budget.py`; rules in protocol
+sections 4 and 9. Not yet verified on real pilot results.
+
+- `final`: `train_e1.py` (`run`, `recover`, `--rerun`) and `evaluate_e1.py` check
+  the committed approval record before the run lock and before any file is
+  written. `pilot-repeat`: training and evaluation need a valid pilot that did
+  not pass. Recovery of a trained repeat is not gated.
+- `experiments/propose_e1_budget.py` writes
+  `docs/experiments/e1-data/e1-final-budget.json` (never overwrites). The
+  project owner reviews and commits it after the pilot evaluation and before the
+  first main run. The check recomputes it from disk, so editing it changes
+  nothing.
+- The evaluation `config.json` now records the manifest hash and the path and
+  SHA-256 of every model it loaded; the check requires them to equal the
+  registered models.
+- Technical failure or defective evaluation: the series stops, all artifacts are
+  kept and the owner decides separately (protocol section 9). No automatic
+  repeat of an evaluation.
+- Not enforced: the order of events for traces made without the gate (by
+  `--recover` of a repeated pilot or by older code), renamed evaluation
+  directories, and a consistent forgery of all pilot files.
+- The approval record does not exist yet. It cannot be created before the pilot.
+- Tests: `tests/test_e1_budget.py`. The training and evaluation tests open the
+  gates by an autouse fixture, and every test file that can reach training forbids
+  `PPO.learn` by an autouse fixture.
