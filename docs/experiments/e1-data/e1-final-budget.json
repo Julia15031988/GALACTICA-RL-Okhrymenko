@@ -1,0 +1,41 @@
+{
+  "schema": "e1-final-budget/1",
+  "approved_budget": 501760,
+  "evidence": [
+    {
+      "mode": "pilot",
+      "training_seed": 999,
+      "training_budget": 501760,
+      "evaluation_commit": "3e239937b1ad46eeb0510bda11f9dbb2026c261e",
+      "manifest_sha256": "852c84cb05639daa0de55b996b6cdbf8874bb401e1d8f082216715598296ebd3",
+      "models": {
+        "v40": {
+          "path": "v40/seed999/model.zip",
+          "sha256": "5453499173e0e5df4cfe222cd0527635e7228a693e9bb23eb1f390873377b8b1"
+        },
+        "v42": {
+          "path": "v42/seed999/model.zip",
+          "sha256": "a144ac6de26f5e8e25bab8c87024d0250a238ce5b8a8a79f21a9ccb9acd70423"
+        }
+      },
+      "files": {
+        "config.json": "c97257236c37e6bc30acb8f605377d9319801fe8e6fddc6a5ca38d7f5a3a5064",
+        "episodes.csv": "e624f6c256cfc96dbdeaa2f5bd7c179f532561bb7a81ef4f15ae3869630c2b79",
+        "per_model.csv": "90f57a95fce32f4308a4b1a6b60b37c16748381ade483131af9a1128fa76eee2"
+      },
+      "clear": {
+        "v40": {
+          "successes": 341,
+          "n": 397,
+          "passed": true
+        },
+        "v42": {
+          "successes": 392,
+          "n": 397,
+          "passed": true
+        }
+      },
+      "passed": true
+    }
+  ]
+}
