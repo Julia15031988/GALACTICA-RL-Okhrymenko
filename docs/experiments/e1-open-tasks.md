@@ -8,18 +8,22 @@ are not.
 |---|---|---|---|
 | 3 | intervals for secondary metrics (section 7) | policy standard deviation is only in `config.json`, without an interval | final evaluation |
 | 4 | all 10 values are plotted (section 7) | no plot is produced | experiment record |
-| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | checksums verified by hand before and after the pilot (2026-12-15); tracked copies of the pilot configs, manifest and per-model table are not made yet | experiment record |
+| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | checksums verified by hand before and after the pilot and after the main training (2026-12-16); tracked copies of the pilot and final configs and manifests are not made yet; the per-model aggregate table needs the final evaluation | experiment record |
 
 ## Also open
 
 - The training script is `experiments/train_e1.py`. The pilot was trained and
   evaluated on 2026-12-15 (record: [2026-12-15-e1-pilot.md](2026-12-15-e1-pilot.md)).
-  No main run exists.
+  The main series was trained on 2026-12-16: 20 of 20 models registered at commit
+  `9ddbad7` (record:
+  [2026-12-16-e1-main-training.md](2026-12-16-e1-main-training.md)). The final
+  evaluation has not been run.
 - A repeated run uses the directory `seed<seed>-rerun<k>`.
-- Local backups exist in `E:\GALACTICA_BACKUP\` (three, 2026-12-15), but `E:` is a
-  partition of the same SSD. The independent backup of protocol section 10 is **not
-  fulfilled**; the deviation is approved for the pilot only (protocol section 12) and
-  the independent copy must exist before the final series.
+- Local backups exist in `E:\GALACTICA_BACKUP\`; the latest is
+  `2026-12-16_1926_after-final-training` (408 files, SHA-256 checked). `E:` is a
+  partition of the same SSD, so the independent backup of protocol section 10 is
+  **not fulfilled**. The deviations are approved for the pilot and for the main
+  series training only (protocol section 12).
 
 ## Registration recovery
 
@@ -87,12 +91,21 @@ gate.
   gates by an autouse fixture, and every test file that can reach training forbids
   `PPO.learn` by an autouse fixture.
 
-## Before the main series
+## Before and after the final evaluation
 
-- Independent backup of `models/e1/` and `results/e1/` on another physical device or
-  external storage, in a new dated directory, with a SHA-256 check (protocol section 10).
-- Items 3 and 4 of the table above (secondary-metric intervals, plot of all values)
-  are needed before the final evaluation and the experiment record.
-- Separate permission for the main runs (20 models, training seeds 100-109, 501 760
-  steps each). All of them must run at one commit with a clean tree.
-- Pilot models and results stay excluded from the analysis.
+The main series training is complete. Remaining, in order:
+
+1. Independent backup of `models/e1/` and `results/e1/` on another physical device
+   or external storage, with a SHA-256 check (protocol section 10), or a separate
+   recorded decision of the owner. The main series deviation does not cover the
+   evaluation.
+2. Item 3 of the table above: intervals for the secondary metrics.
+3. Item 4: plots of all 10 values (protocol section 7).
+4. Final evaluation on seeds 60000-61999, once, with separate permission. It
+   needs a clean tree; `src/` and `experiments/` should be unchanged since
+   `9ddbad7`, or the difference must be recorded.
+5. Statistical analysis by protocol sections 7 and 8.
+6. Final scientific report, with the tracked files of item 5.
+
+Pilot models and results stay excluded from the analysis. The interrupted attempt
+of v42 seed 106 is kept and is not a registered model.

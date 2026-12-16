@@ -500,3 +500,14 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   evaluation or the analysis, if wanted, needs its own decision. No pilot evidence
   involved. Hypothesis, groups, hyperparameters, seeds, budgets, metrics,
   statistics and decision rules are unchanged.
+- **2026-12-16, execution record of the main series.** All 20 models were
+  trained and registered at commit `9ddbad7`
+  ([record](2026-12-16-e1-main-training.md)). One deviation from a planned single
+  pass: the first attempt of v42 seed 106 was stopped by Claude Code because of low
+  system memory; it could not be recovered and was repeated from scratch
+  (`--rerun 1`, approved by the project owner) with the same seed, budget,
+  hyperparameters and commit, as sections 3 and 9 provide. The attempt is kept. The
+  backup deviation above applied: the final local copy is
+  `E:\GALACTICA_BACKUP\2026-12-16_1926_after-final-training` on the same physical
+  SSD. No final evaluation has been run. This entry changes no rule; the status
+  lines in the header describe the state before training.
