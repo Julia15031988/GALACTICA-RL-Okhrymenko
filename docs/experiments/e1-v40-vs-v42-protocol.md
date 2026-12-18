@@ -526,3 +526,11 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   report need their own decision if wanted. No evidence from any evaluation is
   involved. Hypothesis, groups, hyperparameters, seeds, budgets, metrics,
   statistics and decision rules are unchanged.
+- **2026-12-18, difference of the code from the training commit.** Before the final
+  evaluation, `src/` and `experiments/` differ from commit `9ddbad7` (the training
+  commit of all 20 models) only by files added in commit `ff2a33f`:
+  `src/galactica/evaluation/e1_report.py`, `experiments/report_e1.py` and
+  `tests/test_e1_report.py`. They form a post-hoc report that reads evaluation
+  outputs; `evaluate_e1.py` does not import them. No existing file of `src/`,
+  `experiments/` or `tests/` and no dependency file changed since `9ddbad7`
+  (checked with `git diff 9ddbad7 HEAD`). This entry changes no rule.
