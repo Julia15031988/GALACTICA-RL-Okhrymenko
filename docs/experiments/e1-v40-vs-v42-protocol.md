@@ -534,3 +534,21 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   outputs; `evaluate_e1.py` does not import them. No existing file of `src/`,
   `experiments/` or `tests/` and no dependency file changed since `9ddbad7`
   (checked with `git diff 9ddbad7 HEAD`). This entry changes no rule.
+- **2026-12-18, execution record of the final evaluation.** The final evaluation
+  was run once (`evaluate_e1.py final --budget 501760`, commit `f499461`, exit code
+  0): 20 models x 2 conditions and 2 reference policies on seeds 60000-61999,
+  84 000 episodes. The decision by section 8 is **H1 supported**
+  ([report](2026-12-18-e1-final-report.md)). The post-hoc report
+  (`report_e1.py`) was run after it. The title of the ablation plot was cut off;
+  the report code was corrected (layout only, with a regression test) and the plots
+  were written to a new directory, keeping the original. This entry changes no rule,
+  method, threshold or result. The status lines in the header describe the state
+  before training.
+- **2026-12-18, backup deviation for the analysis and the final report.**
+  The deviation from section 10 ("Backup outside Git") recorded above is extended
+  by the project owner to the **analysis and the final report of E1**, in the same
+  form: local copies in `E:\GALACTICA_BACKUP\` on the same physical SSD as `C:`,
+  never overwriting an earlier copy, SHA-256 checked, no cloud storage. The
+  requirement of a copy on another physical device or external storage remains
+  **not fulfilled** and the owner accepts the risk. This covers the final backup
+  made after the documentation of E1; any further stage needs its own decision.

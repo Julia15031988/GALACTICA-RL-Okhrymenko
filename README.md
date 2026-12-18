@@ -73,9 +73,19 @@ reproduced with a saved script (*Verified*); the significance analysis is
 *Reported*. See the
 [experiment record](docs/experiments/2026-12-08-asteroid-avoidance-v32-v40-v41.md).
 
-**V4.2.** Implemented and covered by tests: radar geometry, and equality with
-V4.0 in physics, reward and termination. It has **not been trained or
-evaluated**, so nothing is known about its effect on navigation.
+**E1: V4.0 vs V4.2 (complete, H1 supported).** Ten V4.0 and ten V4.2 models
+were trained from scratch (501 760 steps each, seeds 100-109) and evaluated once
+on 2000 shared scenarios (seeds 60000-61999). In scenarios where the direct path
+to the goal is blocked, V4.2 collided in 7.4% of the episodes and V4.0 in 71.3%
+(mean reduction 63.9 points, 95% t interval [60.1; 67.7], exact sign-flip
+p = 0.002); removing asteroids from the V4.2 radar raised its blocked collisions
+by 69.6 points. By the pre-registered decision rules H1 is **supported** for this
+setup (three static asteroids, one budget, 10 seeds per group). Why the frame
+matters is a hypothesis that is not tested here. See the
+[E1 final report](docs/experiments/2026-12-18-e1-final-report.md). Learning
+curves are a deferred task.
+
+**V4.2.** Implemented, covered by tests and evaluated in E1.
 
 V4.2 has the same observation and action spaces as V4.0, so older policies
 load without an error. Their radar inputs mean something else: do not
@@ -149,27 +159,22 @@ Project rules for Claude Code are in [`CLAUDE.md`](CLAUDE.md).
 
 ## Documentation
 
+- [E1 final report: V4.0 vs V4.2](docs/experiments/2026-12-18-e1-final-report.md)
+  (H1 supported)
 - [E1 protocol: V4.0 vs V4.2](docs/experiments/e1-v40-vs-v42-protocol.md)
-  (Planned)
+- [E1 pilot record](docs/experiments/2026-12-15-e1-pilot.md) and
+  [E1 main training record](docs/experiments/2026-12-16-e1-main-training.md)
+- [E1 tracked data](docs/experiments/e1-data/final/) (decision, configuration,
+  tables, plots, checksums)
 - [Asteroid avoidance, V3.2-A / V4.0 / V4.1](docs/experiments/2026-12-08-asteroid-avoidance-v32-v40-v41.md)
 - [Random agent baseline](docs/random_agent_baseline.md)
 - [Environment specification](docs/environment_specification.md) (V1 only,
   outdated)
 
-## Next experiment (Planned)
+## E1 status
 
-**E1: V4.0 vs V4.2.** Question: does a world-frame radar reduce collisions?
-
-- Single changed factor: the radar coordinate frame.
-- Both versions trained from scratch with equal budgets and several training
-  seeds.
-- Same evaluation seeds; primary metric: collisions when the direct path to
-  the goal is blocked; radar ablation for both.
-
-The [E1 protocol](docs/experiments/e1-v40-vs-v42-protocol.md) (seeds, budget,
-statistics, decision rules) was **approved on 2026-12-09**. Training is not yet
-approved. The E1 evaluation script
-([`experiments/evaluate_e1.py`](experiments/evaluate_e1.py)) is implemented,
-tested and checked by reproducing the earlier evaluation. The training script
-does not exist yet, and there are no E1 results. Open items are listed in
-[E1 unfinished tasks](docs/experiments/e1-open-tasks.md).
+E1 is **complete**: training (2026-12-16) and the single final evaluation
+(2026-12-18) are done and recorded. Decision: H1 supported. Open items (learning
+curves, deferred) are in
+[E1 unfinished tasks](docs/experiments/e1-open-tasks.md). No next experiment is
+approved or planned.
