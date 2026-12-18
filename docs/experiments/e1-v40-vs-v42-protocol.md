@@ -511,3 +511,18 @@ The backup locations are **not chosen yet**; they must be set before the pilot.
   `E:\GALACTICA_BACKUP\2026-12-16_1926_after-final-training` on the same physical
   SSD. No final evaluation has been run. This entry changes no rule; the status
   lines in the header describe the state before training.
+- **2026-12-18, before the final evaluation.** Deviation from section 10 ("Backup
+  outside Git"), approved by the project owner **for the final evaluation of E1**
+  (84 000 episodes, seeds 60000-61999), in the same form as the deviations of
+  2026-12-15 and 2026-12-16. The owner is aware that the backup is kept on the same
+  physical SSD (`E:` and `C:` are partitions of one disk) and accepts the risk of
+  losing the models, results and the evaluation output together. The requirement of
+  a copy on a different physical device or external storage is **not fulfilled**.
+  The current local copy is
+  `E:\GALACTICA_BACKUP\2026-12-16_1926_after-final-training`: its 408 files match
+  `SHA256SUMS.txt` and the 350 files of `models/e1/` and `results/e1/` were
+  identical to it on 2026-12-18. A new dated local copy is to be made after the
+  evaluation. This record covers the final evaluation only; the analysis and the
+  report need their own decision if wanted. No evidence from any evaluation is
+  involved. Hypothesis, groups, hyperparameters, seeds, budgets, metrics,
+  statistics and decision rules are unchanged.

@@ -8,7 +8,10 @@ are not.
 |---|---|---|---|
 | 3 | intervals for secondary metrics (section 7) | policy standard deviation is only in `config.json`, without an interval | final evaluation |
 | 4 | all 10 values are plotted (section 7) | no plot is produced | experiment record |
-| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | checksums verified by hand before and after the pilot and after the main training (2026-12-16); tracked copies of the pilot and final configs and manifests are not made yet; the per-model aggregate table needs the final evaluation | experiment record |
+| 5 | verify the 32 existing model checksums; keep configs, manifests and the per-model table in `docs/experiments/e1-data/` (sections 9, 10) | checksums verified by hand before and after the pilot and after the main training (2026-12-16); tracked copies now exist in `e1-data/` (`manifest-pilot.json`, `manifest-final.json`, `training-configs/<group>-<seed dir>.json` for all 23 training configs, and `copies-sha256.md` with source paths and hashes); the per-model aggregate table still needs the final evaluation | experiment record |
+
+Learning curves (protocol section 6, secondary metrics) are a **deferred** task:
+not implemented. The requirement stays in the protocol.
 
 ## Also open
 
@@ -22,8 +25,9 @@ are not.
 - Local backups exist in `E:\GALACTICA_BACKUP\`; the latest is
   `2026-12-16_1926_after-final-training` (408 files, SHA-256 checked). `E:` is a
   partition of the same SSD, so the independent backup of protocol section 10 is
-  **not fulfilled**. The deviations are approved for the pilot and for the main
-  series training only (protocol section 12).
+  **not fulfilled**. The deviations are approved for the pilot, for the main
+  series training and, on 2026-12-18, for the final evaluation (protocol
+  section 12).
 
 ## Registration recovery
 
@@ -95,12 +99,22 @@ gate.
 
 The main series training is complete. Remaining, in order:
 
-1. Independent backup of `models/e1/` and `results/e1/` on another physical device
-   or external storage, with a SHA-256 check (protocol section 10), or a separate
-   recorded decision of the owner. The main series deviation does not cover the
+1. ~~Independent backup~~ Done as a deviation (2026-12-18): the project owner
+   allowed the final evaluation to rely on the local backup on `E:` (same SSD as
+   the project) and accepted the risk of losing both copies together. Protocol
+   section 10 is **not fulfilled**; this decision covers the final evaluation only.
+   The backup `2026-12-16_1926_after-final-training` is current: its 408 files match
+   `SHA256SUMS.txt` and the 350 files of `models/e1/` and `results/e1/` are
+   identical to it (checked 2026-12-18). Take a new local backup after the final
    evaluation.
 2. Item 3 of the table above: intervals for the secondary metrics.
 3. Item 4: plots of all 10 values (protocol section 7).
+
+   Items 2 and 3 are implemented as `experiments/report_e1.py` and
+   `src/galactica/evaluation/e1_report.py`, a post-hoc report that reads the final
+   evaluation outputs. `tests/test_e1_report.py` has 9 passing tests (2026-12-18)
+   on synthetic data. It has not been run on real final evaluation output, so
+   items 3 and 4 stay open until it is.
 4. Final evaluation on seeds 60000-61999, once, with separate permission. It
    needs a clean tree; `src/` and `experiments/` should be unchanged since
    `9ddbad7`, or the difference must be recorded.
