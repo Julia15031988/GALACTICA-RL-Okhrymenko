@@ -105,16 +105,22 @@ def _plot_pairs(path, control, world, ylabel, title):
     plt.close(figure)
 
 
-def _plot_effect(path, effect):
-    figure, axis = plt.subplots(figsize=(3, 5))
+def _effect_figure(effect):
+    figure, axis = plt.subplots(figsize=(4, 5))
     axis.axhline(0.0, color="0.5")
     axis.scatter([0] * SEED_COUNT, effect, color="C0", zorder=2)
     axis.hlines(np.mean(effect), -0.2, 0.2, color="C3")
     axis.set_xticks([])
     axis.set_xlim(-0.5, 0.5)
     axis.set_ylabel("Ablated minus intact blocked collisions, points")
-    axis.set_title("V4.2 ablation effect (10 models)")
+    axis.set_title("V4.2 ablation effect\n(10 models)")
     figure.tight_layout()
+
+    return figure
+
+
+def _plot_effect(path, effect):
+    figure = _effect_figure(effect)
     figure.savefig(path, dpi=150)
     plt.close(figure)
 

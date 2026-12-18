@@ -3,10 +3,12 @@
 import csv
 import json
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
 from galactica.evaluation.e1_report import (
+    _effect_figure,
     paired_values,
     plot_pairs,
     policy_std_intervals,
@@ -132,6 +134,22 @@ def test_plot_pairs_writes_three_png_files(tmp_path):
     for path in paths:
         assert path.parent == output_dir
         assert path.read_bytes().startswith(PNG_MAGIC)
+
+
+def test_ablation_effect_title_fits_inside_the_figure():
+    figure = _effect_figure([60.0 + index for index in range(10)])
+
+    try:
+        figure.canvas.draw()
+        title = figure.axes[0].title.get_window_extent()
+        bounds = figure.bbox
+
+        assert title.x0 >= bounds.x0
+        assert title.x1 <= bounds.x1
+        assert title.y0 >= bounds.y0
+        assert title.y1 <= bounds.y1
+    finally:
+        plt.close(figure)
 
 
 def test_plot_pairs_refuses_existing_directory(tmp_path):
