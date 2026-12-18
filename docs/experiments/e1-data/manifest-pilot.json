@@ -1,0 +1,14 @@
+{
+  "v40/seed999": {
+    "path": "v40/seed999/model.zip",
+    "sha256": "5453499173e0e5df4cfe222cd0527635e7228a693e9bb23eb1f390873377b8b1",
+    "num_timesteps": 501760,
+    "commit": "3e239937b1ad46eeb0510bda11f9dbb2026c261e"
+  },
+  "v42/seed999": {
+    "path": "v42/seed999/model.zip",
+    "sha256": "a144ac6de26f5e8e25bab8c87024d0250a238ce5b8a8a79f21a9ccb9acd70423",
+    "num_timesteps": 501760,
+    "commit": "3e239937b1ad46eeb0510bda11f9dbb2026c261e"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "mode": "pilot",
+  "group": "v42",
+  "seed": 999,
+  "rerun": 0,
+  "previous_attempt": null,
+  "repeat": null,
+  "training_budget": 501760,
+  "environment": "SpaceEnvV42",
+  "environment_arguments": {
+    "asteroid_count": 3
+  },
+  "policy": "MlpPolicy",
+  "hyperparameters": {
+    "learning_rate": 0.0003,
+    "n_steps": 2048,
+    "batch_size": 64,
+    "n_epochs": 10,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_range": 0.2,
+    "ent_coef": 0.01
+  },
+  "n_envs": 1,
+  "device": "cpu",
+  "source_model": null,
+  "checkpoint_every": 50000,
+  "commit": "3e239937b1ad46eeb0510bda11f9dbb2026c261e",
+  "clean_tree": true,
+  "python": "3.12.3",
+  "platform": "Windows-11-10.0.26200-SP0",
+  "torch_threads": 10,
+  "libraries": {
+    "stable-baselines3": "2.9.0",
+    "torch": "2.14.1",
+    "numpy": "2.5.4",
+    "gymnasium": "1.4.0"
+  },
+  "started_at": "2026-12-15T21:28:05.089686+00:00"
+}

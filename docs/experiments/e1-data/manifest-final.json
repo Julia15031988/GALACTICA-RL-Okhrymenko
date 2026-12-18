@@ -1,0 +1,122 @@
+{
+  "v40/seed100": {
+    "path": "v40/seed100/model.zip",
+    "sha256": "1326e4bee9075630449f906a29fe15d4228e2681047f2a7a6276702198f39b83",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed100": {
+    "path": "v42/seed100/model.zip",
+    "sha256": "81d5e42255289b2a7c86832a22a70db9ae19f3eafaa4266332ead8dcff6ff478",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed101": {
+    "path": "v40/seed101/model.zip",
+    "sha256": "5c7b1fd0abb71a1981afc505991de788ad7ad48f62658d0159c8c0b621ca8e96",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed101": {
+    "path": "v42/seed101/model.zip",
+    "sha256": "5c1cb57ee800c651b648d31a55c949c684775bc7595ed98361c88b21aabb17f2",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed102": {
+    "path": "v40/seed102/model.zip",
+    "sha256": "40427a17e2f8d1f0f5a21a0dda7addcd6cf1354c83d0ccc828b6ef761f9f7a53",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed102": {
+    "path": "v42/seed102/model.zip",
+    "sha256": "2d72d343dad8505f28f2e5f8b147892cfa876860b2d930f077ad3ac7165e0549",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed103": {
+    "path": "v40/seed103/model.zip",
+    "sha256": "fcc8aae56481c7a0d617b47d2f5e2275ca80c1cc0cf8b1cd4552c88806ada549",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed103": {
+    "path": "v42/seed103/model.zip",
+    "sha256": "2fbbab379f54e2cbbcdfeab2ed71fc28b55e981809fdd620f232de745881b4db",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed104": {
+    "path": "v40/seed104/model.zip",
+    "sha256": "08ee2554d08f6b2c8e705e9362fb3030cb95162e3310ec2294b77fcc215073b8",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed104": {
+    "path": "v42/seed104/model.zip",
+    "sha256": "55f9158e4a355c2e4a03d678a1967024a724117e9686a7c7bd4b6c89f0491936",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed105": {
+    "path": "v40/seed105/model.zip",
+    "sha256": "5b4c47260ea9cde8768b3ac26dd293e579ea655a31f24cd70478108630ab4384",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed105": {
+    "path": "v42/seed105/model.zip",
+    "sha256": "271e8a27b72da8d6c1a4ca0c11a9f07fa727d87e379516027524e0edc62b67d5",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed106": {
+    "path": "v40/seed106/model.zip",
+    "sha256": "8a13ffcdca65617ae279b1649e4bb75e028cd32d214a1600bc3976f5eba9a5d5",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed106": {
+    "path": "v42/seed106-rerun1/model.zip",
+    "sha256": "e64e88dec9b3d543833626caae7b2a6161bc80c9a733f6e63f4a4643f6925e00",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed107": {
+    "path": "v40/seed107/model.zip",
+    "sha256": "26ade2e6c755b02ae656cf27fec0471959941a61d35b4e4b23d815f7c7c4e4dd",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed107": {
+    "path": "v42/seed107/model.zip",
+    "sha256": "eed0e6319231f42b1fe803277ee3b401b97e120857b70271d1db858af6d842b4",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed108": {
+    "path": "v40/seed108/model.zip",
+    "sha256": "596b23088d33310c779cc60957b88fe305e5a830a117161e3731bc8183845675",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed108": {
+    "path": "v42/seed108/model.zip",
+    "sha256": "6baa39de6281509ed4ee0ae4407fd8aa199191cb97a3d525313434d129170509",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v40/seed109": {
+    "path": "v40/seed109/model.zip",
+    "sha256": "fc48d0be50c499b09a5a131a85449f588c74332a276ad13b11f22de37be3970d",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  },
+  "v42/seed109": {
+    "path": "v42/seed109/model.zip",
+    "sha256": "e2979b12bc61d303ec9d012000921bfa6efca4bb6ecd22748163bfbd228e75e5",
+    "num_timesteps": 501760,
+    "commit": "9ddbad702012e09e7d030bda17335bc0c9a33db9"
+  }
+}
